@@ -67,8 +67,18 @@
     return n;
   }
 
-  function nowLine() {
-    var d = new Date();
+  function effectiveNow(settings) {
+    var st = settings || (typeof state !== 'undefined' && state ? state.settings : null);
+    try {
+      if (st && st.timeMode === 'manual' && st.timeValue) {
+        var d = new Date(st.timeValue);
+        if (!isNaN(d.getTime())) return d;
+      }
+    } catch (e) {}
+    return new Date();
+  }
+
+  function formatNow(d) {
     var w = ['日', '一', '二', '三', '四', '五', '六'][d.getDay()];
     var p = function (n) {
       return ('0' + n).slice(-2);
@@ -78,21 +88,13 @@
       tz = Intl.DateTimeFormat().resolvedOptions().timeZone || tz;
     } catch (e) {}
     return (
-      d.getFullYear() +
-      '年' +
-      (d.getMonth() + 1) +
-      '月' +
-      d.getDate() +
-      '日 星期' +
-      w +
-      ' ' +
-      p(d.getHours()) +
-      ':' +
-      p(d.getMinutes()) +
-      '（' +
-      tz +
-      '）'
+      d.getFullYear() + '年' + (d.getMonth() + 1) + '月' + d.getDate() + '日 星期' + w +
+      ' ' + p(d.getHours()) + ':' + p(d.getMinutes()) + '（' + tz + '）'
     );
+  }
+
+  function nowLine(settings) {
+    return formatNow(effectiveNow(settings));
   }
 
   function shortDate() {
@@ -925,7 +927,9 @@
     var sysParts = [];
     // 每次请求现算，保证时间永远是最新的
     sysParts.push(
-      '【当前时间】' + nowLine() + '\n说到「今天/昨天/明天」时以这个时间为准，不要凭训练数据猜测。'
+      '【当前时间】' +
+      nowLine(settings) +
+      '\n说到「今天/昨天/明天」时以这个时间为准，不要凭训练数据猜测。'
     );
     var g = settings.geo;
     if (g && g.on && g.city) {
@@ -987,6 +991,8 @@
 
   var PURE = {
     uid: uid,
+    effectiveNow: effectiveNow,
+    formatNow: formatNow,
     sortConvs: sortConvs,
     esc: esc,
     estTokens: estTokens,
@@ -2641,6 +2647,7 @@
     syncModelNote();
     syncKeyNote();
     syncGeoUI();
+    syncTimeUI();
     updateBackupNote();
     updateGuardNote();
     fetchBalance(false);
@@ -3298,6 +3305,32 @@
       fetchBalance(true);
     });
     $('#btnGeo').addEventListener('click', requestGeo);
+    document.querySelectorAll('#segTime button').forEach(function (b) {
+      b.addEventListener('click', function () {
+        var mode = b.getAttribute('data-v');
+        state.settings.timeMode = mode;
+        if (mode === 'manual' && !state.settings.timeValue) {
+          state.settings.timeValue = localInputValue(new Date());
+        }
+        save();
+        syncTimeUI();
+      });
+    });
+    $('#inpTime').addEventListener('change', function () {
+      var v = this.value;
+      if (!v) return;
+      state.settings.timeValue = v;
+      state.settings.timeMode = 'manual';
+      save();
+      syncTimeUI();
+      toast('模型看到的时间已改为 ' + v.replace('T', ' '));
+    });
+    $('#btnTimeNow').addEventListener('click', function () {
+      state.settings.timeValue = localInputValue(new Date());
+      state.settings.timeMode = 'manual';
+      save();
+      syncTimeUI();
+    });
     document.querySelectorAll('#segGeo button').forEach(function (b) {
       b.addEventListener('click', function () {
         state.settings.geo = state.settings.geo || {};
@@ -3495,6 +3528,24 @@
     var g = state.settings.geo || {};
     if (!g.city) return '未获取';
     return g.city + (g.district && g.district !== g.city ? ' ' + g.district : '');
+  }
+
+  function localInputValue(d) {
+    var p = function (n) { return ('0' + n).slice(-2); };
+    return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) +
+      'T' + p(d.getHours()) + ':' + p(d.getMinutes());
+  }
+
+  function syncTimeUI() {
+    var seg = document.querySelectorAll('#segTime button');
+    var manual = state.settings.timeMode === 'manual';
+    for (var i = 0; i < seg.length; i++) {
+      seg[i].classList.toggle('on', seg[i].getAttribute('data-v') === (manual ? 'manual' : 'auto'));
+    }
+    var box = document.getElementById('timeManual');
+    var inp = document.getElementById('inpTime');
+    if (box) box.style.display = manual ? '' : 'none';
+    if (inp) inp.value = state.settings.timeValue || localInputValue(new Date());
   }
 
   function syncGeoUI() {

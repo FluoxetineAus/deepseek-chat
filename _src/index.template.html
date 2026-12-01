@@ -234,6 +234,28 @@
     <div class="s-col">
 
     <div class="group">
+      <div class="glabel">时间</div>
+      <div class="card">
+        <div class="field">
+          <label>模型看到的时间</label>
+          <div class="seg" id="segTime">
+            <button data-v="auto">跟随系统</button>
+            <button data-v="manual">手动设定</button>
+          </div>
+          <div class="desc">只影响发给模型的时间，界面上的日期仍是真实的。</div>
+        </div>
+        <div class="field" id="timeManual" style="display:none">
+          <label for="inpTime">设定为</label>
+          <div class="row">
+            <input class="inp" id="inpTime" type="datetime-local">
+            <button class="mini" id="btnTimeNow">设为现在</button>
+          </div>
+          <div class="desc">可以用来模拟别的日期，或者让它以为现在是某个时刻。</div>
+        </div>
+      </div>
+    </div>
+
+    <div class="group">
       <div class="glabel">位置</div>
       <div class="card">
         <div class="field">

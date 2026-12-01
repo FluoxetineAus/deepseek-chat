@@ -3197,6 +3197,28 @@ html.skeuo[data-resolved='dark'] .sheet {
     <div class="s-col">
 
     <div class="group">
+      <div class="glabel">时间</div>
+      <div class="card">
+        <div class="field">
+          <label>模型看到的时间</label>
+          <div class="seg" id="segTime">
+            <button data-v="auto">跟随系统</button>
+            <button data-v="manual">手动设定</button>
+          </div>
+          <div class="desc">只影响发给模型的时间，界面上的日期仍是真实的。</div>
+        </div>
+        <div class="field" id="timeManual" style="display:none">
+          <label for="inpTime">设定为</label>
+          <div class="row">
+            <input class="inp" id="inpTime" type="datetime-local">
+            <button class="mini" id="btnTimeNow">设为现在</button>
+          </div>
+          <div class="desc">可以用来模拟别的日期，或者让它以为现在是某个时刻。</div>
+        </div>
+      </div>
+    </div>
+
+    <div class="group">
       <div class="glabel">位置</div>
       <div class="card">
         <div class="field">
@@ -3376,8 +3398,18 @@ html.skeuo[data-resolved='dark'] .sheet {
     return n;
   }
 
-  function nowLine() {
-    var d = new Date();
+  function effectiveNow(settings) {
+    var st = settings || (typeof state !== 'undefined' && state ? state.settings : null);
+    try {
+      if (st && st.timeMode === 'manual' && st.timeValue) {
+        var d = new Date(st.timeValue);
+        if (!isNaN(d.getTime())) return d;
+      }
+    } catch (e) {}
+    return new Date();
+  }
+
+  function formatNow(d) {
     var w = ['日', '一', '二', '三', '四', '五', '六'][d.getDay()];
     var p = function (n) {
       return ('0' + n).slice(-2);
@@ -3387,21 +3419,13 @@ html.skeuo[data-resolved='dark'] .sheet {
       tz = Intl.DateTimeFormat().resolvedOptions().timeZone || tz;
     } catch (e) {}
     return (
-      d.getFullYear() +
-      '年' +
-      (d.getMonth() + 1) +
-      '月' +
-      d.getDate() +
-      '日 星期' +
-      w +
-      ' ' +
-      p(d.getHours()) +
-      ':' +
-      p(d.getMinutes()) +
-      '（' +
-      tz +
-      '）'
+      d.getFullYear() + '年' + (d.getMonth() + 1) + '月' + d.getDate() + '日 星期' + w +
+      ' ' + p(d.getHours()) + ':' + p(d.getMinutes()) + '（' + tz + '）'
     );
+  }
+
+  function nowLine(settings) {
+    return formatNow(effectiveNow(settings));
   }
 
   function shortDate() {
@@ -4234,7 +4258,9 @@ html.skeuo[data-resolved='dark'] .sheet {
     var sysParts = [];
     // 每次请求现算，保证时间永远是最新的
     sysParts.push(
-      '【当前时间】' + nowLine() + '\n说到「今天/昨天/明天」时以这个时间为准，不要凭训练数据猜测。'
+      '【当前时间】' +
+      nowLine(settings) +
+      '\n说到「今天/昨天/明天」时以这个时间为准，不要凭训练数据猜测。'
     );
     var g = settings.geo;
     if (g && g.on && g.city) {
@@ -4296,6 +4322,8 @@ html.skeuo[data-resolved='dark'] .sheet {
 
   var PURE = {
     uid: uid,
+    effectiveNow: effectiveNow,
+    formatNow: formatNow,
     sortConvs: sortConvs,
     esc: esc,
     estTokens: estTokens,
@@ -5950,6 +5978,7 @@ html.skeuo[data-resolved='dark'] .sheet {
     syncModelNote();
     syncKeyNote();
     syncGeoUI();
+    syncTimeUI();
     updateBackupNote();
     updateGuardNote();
     fetchBalance(false);
@@ -6607,6 +6636,32 @@ html.skeuo[data-resolved='dark'] .sheet {
       fetchBalance(true);
     });
     $('#btnGeo').addEventListener('click', requestGeo);
+    document.querySelectorAll('#segTime button').forEach(function (b) {
+      b.addEventListener('click', function () {
+        var mode = b.getAttribute('data-v');
+        state.settings.timeMode = mode;
+        if (mode === 'manual' && !state.settings.timeValue) {
+          state.settings.timeValue = localInputValue(new Date());
+        }
+        save();
+        syncTimeUI();
+      });
+    });
+    $('#inpTime').addEventListener('change', function () {
+      var v = this.value;
+      if (!v) return;
+      state.settings.timeValue = v;
+      state.settings.timeMode = 'manual';
+      save();
+      syncTimeUI();
+      toast('模型看到的时间已改为 ' + v.replace('T', ' '));
+    });
+    $('#btnTimeNow').addEventListener('click', function () {
+      state.settings.timeValue = localInputValue(new Date());
+      state.settings.timeMode = 'manual';
+      save();
+      syncTimeUI();
+    });
     document.querySelectorAll('#segGeo button').forEach(function (b) {
       b.addEventListener('click', function () {
         state.settings.geo = state.settings.geo || {};
@@ -6804,6 +6859,24 @@ html.skeuo[data-resolved='dark'] .sheet {
     var g = state.settings.geo || {};
     if (!g.city) return '未获取';
     return g.city + (g.district && g.district !== g.city ? ' ' + g.district : '');
+  }
+
+  function localInputValue(d) {
+    var p = function (n) { return ('0' + n).slice(-2); };
+    return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) +
+      'T' + p(d.getHours()) + ':' + p(d.getMinutes());
+  }
+
+  function syncTimeUI() {
+    var seg = document.querySelectorAll('#segTime button');
+    var manual = state.settings.timeMode === 'manual';
+    for (var i = 0; i < seg.length; i++) {
+      seg[i].classList.toggle('on', seg[i].getAttribute('data-v') === (manual ? 'manual' : 'auto'));
+    }
+    var box = document.getElementById('timeManual');
+    var inp = document.getElementById('inpTime');
+    if (box) box.style.display = manual ? '' : 'none';
+    if (inp) inp.value = state.settings.timeValue || localInputValue(new Date());
   }
 
   function syncGeoUI() {
