@@ -1696,6 +1696,14 @@ textarea {
   object-fit: cover;
   border: 1px solid rgba(255, 255, 255, 0.1);
 }
+.msg.user .atts img:not([src]) {
+  min-width: 72px;
+  min-height: 72px;
+  background: rgba(255, 255, 255, 0.08);
+}
+.msg.user .atts img.missing {
+  opacity: 0.35;
+}
 .msg.user .bubble:has(.atts) {
   padding: 6px 6px 6px;
 }

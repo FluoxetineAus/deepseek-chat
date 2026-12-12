@@ -328,7 +328,7 @@
             <button data-v="on">开启</button>
             <button data-v="off">关闭</button>
           </div>
-          <div class="desc">本地占用超过约 3.5MB 时，自动删除较早消息里的图片，每个对话保留最近 8 条；文字不会丢。</div>
+          <div class="desc">新图片存在 IndexedDB，不再占 localStorage 的 5MB；开启后，存储紧张时会自动清理较早的图片，每个对话保留最近 8 条，文字不会丢。</div>
         </div>
         <div class="row">
           <button class="mini" id="btnExport" style="flex:1">导出备份</button>
@@ -346,7 +346,7 @@
         </div>
         <div class="desc">保留每个对话最近 8 条消息里的图片，文字不受影响。</div>
         <div class="snap-list" id="snapList" hidden></div>
-        <div class="desc" id="backupNote">正在检查自动备份…</div>
+        <div class="desc" id="backupNote">正在检查备份方式…</div>
         <div class="desc guard" id="guardNote"></div>
         <div style="height:14px"></div>
         <button class="danger" id="btnClearAll">清空全部对话</button>
@@ -355,7 +355,7 @@
     </div>
     </div>
 
-    <div class="ver">DeepSeek Chat v3.10 · 对话仅保存在本机</div>
+    <div class="ver">DeepSeek Chat v3.11 · 对话仅保存在本机</div>
   </div>
 </section>
 

@@ -80,6 +80,56 @@ ok('esc 转义 HTML 特殊字符', () => {
   assert.equal(app.esc(undefined), '');
 });
 
+ok('isImgRef 只认带 id 的对象', () => {
+  assert.equal(app.isImgRef({ id: 'a' }), true);
+  assert.equal(app.isImgRef('data:image/jpeg;base64,xx'), false);
+  assert.equal(app.isImgRef(null), false);
+});
+
+ok('dataURLToBlob 还原二进制与 MIME', () => {
+  const blob = app.dataURLToBlob('data:image/jpeg;base64,' + Buffer.from('abc').toString('base64'));
+  assert.ok(blob, '应返回 Blob');
+  assert.equal(blob.type, 'image/jpeg');
+  assert.equal(blob.size, 3);
+  assert.equal(app.dataURLToBlob('not-a-data-url'), null);
+});
+
+ok('storageBytes 按 UTF-16 计', () => {
+  assert.equal(app.storageBytes('abc'), 6);
+  assert.equal(app.storageBytes('中文'), 4);
+  assert.equal(app.storageBytes(null), 0);
+});
+
+ok('daysSince 处理无效值与未来时间', () => {
+  const now = Date.now();
+  assert.equal(app.daysSince(now - 3 * 86400000, now), 3);
+  assert.equal(app.daysSince(now + 86400000, now), 0);
+  assert.equal(app.daysSince(0, now), null);
+  assert.equal(app.daysSince('bad', now), null);
+});
+
+ok('清理旧图时 legacyOnly 不碰 IndexedDB 引用', () => {
+  const convs = [
+    {
+      messages: [
+        { role: 'user', content: '旧', images: ['data:image/jpeg;base64,aa'], ts: 1 },
+        { role: 'assistant', content: '好', ts: 2 },
+        { role: 'user', content: '新', images: [{ id: 'img-1', w: 1, h: 1 }], ts: 3 },
+        { role: 'assistant', content: '好', ts: 4 }
+      ]
+    }
+  ];
+  const n = app.pruneImages(convs, 2, true);
+  assert.equal(n, 1);
+  assert.equal(convs[0].messages[0].images, undefined);
+  assert.deepEqual(convs[0].messages[2].images, [{ id: 'img-1', w: 1, h: 1 }]);
+});
+
+ok('toApiContent 忽略尚未换成 data URL 的图片引用', () => {
+  const out = app.toApiContent({ content: '看图', images: [{ id: 'img-1' }] });
+  assert.deepEqual(out, [{ type: 'text', text: '看图' }]);
+});
+
 ok('estTokens 同字符数下中文密度高于英文', () => {
   const cn = app.estTokens([{ content: '汉字'.repeat(50) }]); // 100 字
   const en = app.estTokens([{ content: 'a'.repeat(100) }]); // 100 字符

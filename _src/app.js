@@ -45,9 +45,44 @@
     var blocks = [];
     if (m.content) blocks.push({ type: 'text', text: m.content });
     for (var i = 0; i < m.images.length; i++) {
-      blocks.push({ type: 'image_url', image_url: { url: m.images[i] } });
+      // 新图片在 IndexedDB 里，发请求前会被换成 data URL；这里只接受字符串
+      if (typeof m.images[i] === 'string' && m.images[i]) {
+        blocks.push({ type: 'image_url', image_url: { url: m.images[i] } });
+      }
     }
-    return blocks;
+    return blocks.length ? blocks : m.content || '';
+  }
+
+  function isImgRef(x) {
+    return !!(x && typeof x === 'object' && x.id);
+  }
+
+  // data URL → Blob，用于把旧备份/旧消息里的图片搬进 IndexedDB
+  function dataURLToBlob(url) {
+    var m = /^data:([^;,]+)?(;base64)?,/.exec(String(url || ''));
+    if (!m) return null;
+    try {
+      var body = String(url).slice(m[0].length);
+      var bin = m[2] ? atob(body) : decodeURIComponent(body);
+      var arr = new Uint8Array(bin.length);
+      for (var i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+      return new Blob([arr], { type: m[1] || 'image/jpeg' });
+    } catch (e) {
+      return null;
+    }
+  }
+
+  // localStorage 里字符串按 UTF-16 计，1 字符约 2 字节；用来和 5MB 配额对齐
+  function storageBytes(text) {
+    return String(text || '').length * 2;
+  }
+
+  function daysSince(ts, now) {
+    var n = Number(ts);
+    if (!n || !isFinite(n)) return null;
+    var diff = (now || Date.now()) - n;
+    if (diff < 0) return 0;
+    return Math.floor(diff / 86400000);
   }
 
   function estTokens(msgs) {
@@ -1002,6 +1037,10 @@
     streamChat: streamChat,
     fmtTokens: fmtTokens,
     toApiContent: toApiContent,
+    isImgRef: isImgRef,
+    dataURLToBlob: dataURLToBlob,
+    storageBytes: storageBytes,
+    daysSince: daysSince,
     buildCompactPrompt: buildCompactPrompt,
     stripForSpeech: stripForSpeech,
     nowLine: nowLine,
@@ -1022,6 +1061,364 @@
      2. UI（浏览器环境）
      ================================================================== */
   if (typeof document === 'undefined' || !document.getElementById('app')) return;
+
+  /* ==================================================================
+     2. 图片存储（IndexedDB）
+     新图片只存 Blob，localStorage 里只留 { id, w, h } 引用；
+     旧消息里的 data URL 继续兼容，不做自动迁移。
+     ================================================================== */
+  var IMG_DB = 'dschat-images';
+  var IMG_STORE = 'images';
+  var IMG_SOFT_LIMIT = 200 * 1024 * 1024; // IDB 图片软上限，超过就清理旧图
+  var idbPromise = null;
+  var imgURLCache = {};
+  var imgStatsState = { count: 0, bytes: 0 };
+  var lightboxURL = '';
+
+  function imgDB() {
+    if (idbPromise) return idbPromise;
+    idbPromise = new Promise(function (resolve, reject) {
+      if (!window.indexedDB) {
+        reject(new Error('这个浏览器不支持 IndexedDB'));
+        return;
+      }
+      var req;
+      try {
+        req = indexedDB.open(IMG_DB, 1);
+      } catch (e) {
+        reject(e);
+        return;
+      }
+      req.onupgradeneeded = function () {
+        var db = req.result;
+        if (!db.objectStoreNames.contains(IMG_STORE)) {
+          db.createObjectStore(IMG_STORE, { keyPath: 'id' });
+        }
+      };
+      req.onsuccess = function () {
+        resolve(req.result);
+      };
+      req.onerror = function () {
+        reject(req.error || new Error('IndexedDB 打开失败'));
+      };
+      req.onblocked = function () {
+        reject(new Error('IndexedDB 被其他标签页占用'));
+      };
+    });
+    return idbPromise;
+  }
+
+  function imgPut(rec) {
+    return imgDB().then(function (db) {
+      return new Promise(function (resolve, reject) {
+        var tx = db.transaction(IMG_STORE, 'readwrite');
+        tx.objectStore(IMG_STORE).put(rec);
+        tx.oncomplete = function () {
+          resolve(rec);
+        };
+        tx.onerror = function () {
+          reject(tx.error || new Error('图片写入失败'));
+        };
+        tx.onabort = function () {
+          reject(tx.error || new Error('图片写入被中止'));
+        };
+      });
+    });
+  }
+
+  function imgGet(id) {
+    return imgDB().then(function (db) {
+      return new Promise(function (resolve, reject) {
+        var req = db.transaction(IMG_STORE, 'readonly').objectStore(IMG_STORE).get(id);
+        req.onsuccess = function () {
+          resolve(req.result || null);
+        };
+        req.onerror = function () {
+          reject(req.error || new Error('图片读取失败'));
+        };
+      });
+    });
+  }
+
+  function imgDelete(ids) {
+    ids = (ids || []).filter(Boolean);
+    if (!ids.length) return Promise.resolve(0);
+    return imgDB()
+      .then(function (db) {
+        return new Promise(function (resolve, reject) {
+          var tx = db.transaction(IMG_STORE, 'readwrite');
+          var store = tx.objectStore(IMG_STORE);
+          ids.forEach(function (id) {
+            store.delete(id);
+          });
+          tx.oncomplete = function () {
+            resolve(ids.length);
+          };
+          tx.onerror = function () {
+            reject(tx.error || new Error('图片删除失败'));
+          };
+        });
+      })
+      .catch(function () {
+        return 0;
+      });
+  }
+
+  function imgStats() {
+    return imgDB()
+      .then(function (db) {
+        return new Promise(function (resolve, reject) {
+          var count = 0;
+          var bytes = 0;
+          var tx = db.transaction(IMG_STORE, 'readonly');
+          var req = tx.objectStore(IMG_STORE).openCursor();
+          req.onsuccess = function () {
+            var cur = req.result;
+            if (!cur) return;
+            count++;
+            bytes += Number(cur.value && cur.value.size) || 0;
+            cur.continue();
+          };
+          tx.oncomplete = function () {
+            resolve({ count: count, bytes: bytes });
+          };
+          tx.onerror = function () {
+            reject(tx.error || new Error('图片统计失败'));
+          };
+        });
+      })
+      .catch(function () {
+        return { count: 0, bytes: 0 };
+      });
+  }
+
+  function imgClear() {
+    return imgDB()
+      .then(function (db) {
+        return new Promise(function (resolve, reject) {
+          var tx = db.transaction(IMG_STORE, 'readwrite');
+          tx.objectStore(IMG_STORE).clear();
+          tx.oncomplete = function () {
+            resolve(true);
+          };
+          tx.onerror = function () {
+            reject(tx.error || new Error('图片清空失败'));
+          };
+        });
+      })
+      .catch(function () {
+        return false;
+      });
+  }
+
+  function blobToDataURL(blob) {
+    return new Promise(function (resolve) {
+      var fr = new FileReader();
+      fr.onload = function () {
+        resolve(String(fr.result || ''));
+      };
+      fr.onerror = function () {
+        resolve('');
+      };
+      fr.readAsDataURL(blob);
+    });
+  }
+
+  // 发请求前把图片引用换成 data URL；旧消息里的字符串原样保留
+  function hydrateApiMessages(msgs) {
+    return (msgs || []).reduce(function (chain, m) {
+      return chain.then(function (list) {
+        if (!m.images || !m.images.length) {
+          list.push(m);
+          return list;
+        }
+        return Promise.all(
+          m.images.map(function (img) {
+            if (typeof img === 'string') return img;
+            if (!isImgRef(img)) return '';
+            return imgGet(img.id)
+              .then(function (rec) {
+                return rec && rec.blob ? blobToDataURL(rec.blob) : '';
+              })
+              .catch(function () {
+                return '';
+              });
+          })
+        ).then(function (urls) {
+          var clean = urls.filter(Boolean);
+          var copy = Object.assign({}, m);
+          if (clean.length) copy.images = clean;
+          else delete copy.images;
+          list.push(copy);
+          return list;
+        });
+      });
+    }, Promise.resolve([]));
+  }
+
+  // 导出/电脑备份前把 IDB 图片回填成 data URL，保证 JSON 备份仍然完整
+  function hydrateConvsForExport(convs) {
+    var copy = JSON.parse(JSON.stringify(convs || []));
+    return copy
+      .reduce(function (chain, conv) {
+        return chain.then(function () {
+          return (conv.messages || [])
+            .reduce(function (chain2, m) {
+              return chain2.then(function () {
+                if (!m.images || !m.images.length) return;
+                return Promise.all(
+                  m.images.map(function (img) {
+                    if (typeof img === 'string') return img;
+                    if (!isImgRef(img)) return '';
+                    return imgGet(img.id)
+                      .then(function (rec) {
+                        return rec && rec.blob ? blobToDataURL(rec.blob) : '';
+                      })
+                      .catch(function () {
+                        return '';
+                      });
+                  })
+                ).then(function (urls) {
+                  var clean = urls.filter(Boolean);
+                  if (clean.length) m.images = clean;
+                  else delete m.images;
+                });
+              });
+            }, Promise.resolve());
+        });
+      }, Promise.resolve())
+      .then(function () {
+        return copy;
+      });
+  }
+
+  function storePendingImage(p) {
+    var id = uid();
+    var rec = {
+      id: id,
+      blob: p.blob,
+      w: p.w || 0,
+      h: p.h || 0,
+      size: p.blob.size || 0,
+      at: Date.now()
+    };
+    return imgPut(rec)
+      .then(function () {
+        return { id: id, w: rec.w, h: rec.h, type: p.blob.type || 'image/jpeg' };
+      })
+      .catch(function () {
+        // IDB 不可用时退回旧方案，至少这条消息还能发出去
+        return blobToDataURL(p.blob);
+      });
+  }
+
+  function refreshImageStats() {
+    return imgStats().then(function (s) {
+      imgStatsState = s;
+      return s;
+    });
+  }
+
+  function refreshQuota() {
+    if (!navigator.storage || !navigator.storage.estimate) return Promise.resolve();
+    return navigator.storage
+      .estimate()
+      .then(function (e) {
+        if (e && e.quota) {
+          ui.quota = e.quota;
+          ui.usage = e.usage || 0;
+          updateGuardNote();
+        }
+      })
+      .catch(function () {});
+  }
+
+  // 申请持久存储，降低 iOS 7 天无访问被回收的概率；必须在用户手势里调用
+  function requestPersistence() {
+    try {
+      if (!navigator.storage || !navigator.storage.persist) return;
+      var p = navigator.storage.persisted
+        ? navigator.storage.persisted()
+        : Promise.resolve(false);
+      p.then(function (granted) {
+        if (!granted) return navigator.storage.persist();
+      }).catch(function () {});
+    } catch (e) {}
+  }
+
+  function hydrateRenderedImages() {
+    var nodes = chatEl.querySelectorAll('img[data-img-id]');
+    for (var i = 0; i < nodes.length; i++) {
+      (function (el) {
+        var id = el.getAttribute('data-img-id');
+        if (!id) return;
+        if (imgURLCache[id]) {
+          el.src = imgURLCache[id];
+          return;
+        }
+        imgGet(id)
+          .then(function (rec) {
+            if (!rec || !rec.blob) {
+              el.classList.add('missing');
+              return;
+            }
+            if (!document.contains(el)) return;
+            var url = imgURLCache[id] || URL.createObjectURL(rec.blob);
+            imgURLCache[id] = url;
+            el.src = url;
+          })
+          .catch(function () {
+            el.classList.add('missing');
+          });
+      })(nodes[i]);
+    }
+  }
+
+  function releaseImageCache() {
+    Object.keys(imgURLCache).forEach(function (id) {
+      try {
+        URL.revokeObjectURL(imgURLCache[id]);
+      } catch (e) {}
+    });
+    imgURLCache = {};
+  }
+
+  function convImageIds(conv) {
+    var ids = [];
+    ((conv && conv.messages) || []).forEach(function (m) {
+      (m.images || []).forEach(function (img) {
+        if (isImgRef(img)) ids.push(img.id);
+      });
+    });
+    return ids;
+  }
+
+  function dropMessageImages(m, legacyOnly) {
+    if (!m || !m.images || !m.images.length) return 0;
+    var n = 0;
+    var ids = [];
+    var keep = [];
+    m.images.forEach(function (img) {
+      // legacyOnly：只清旧版 data URL，保留 IndexedDB 引用
+      if (legacyOnly && typeof img !== 'string') {
+        keep.push(img);
+        return;
+      }
+      n++;
+      if (!isImgRef(img)) return;
+      ids.push(img.id);
+      if (typeof window !== 'undefined' && imgURLCache && imgURLCache[img.id]) {
+        try {
+          URL.revokeObjectURL(imgURLCache[img.id]);
+        } catch (e) {}
+        delete imgURLCache[img.id];
+      }
+    });
+    if (ids.length && typeof window !== 'undefined') imgDelete(ids);
+    if (keep.length) m.images = keep;
+    else delete m.images;
+    return n;
+  }
 
   var ICON = {
     star: '<svg viewBox="0 0 24 24"><path d="M12 3.5l2.6 5.4 5.9.8-4.3 4.1 1 5.9-5.2-2.8-5.2 2.8 1-5.9L3.5 9.7l5.9-.8z"/></svg>',
@@ -1054,23 +1451,28 @@
   var state = { settings: {}, convs: [], currentId: null };
   var ui = {
     streaming: false,
+    sending: false,
     abort: null,
     msg: null,
     idx: -1,
     pending: [],
     dirty: false,
     backupAt: 0,
+    backupBusy: false,
     backupErr: '',
     backupLocs: 0,
     balanceAt: 0,
     proactiveBusy: false,
     profileBusy: {},
-    renderLimit: 60
+    renderLimit: 60,
+    quota: 0,
+    usage: 0
   };
   var backupTimer = 0;
   var MAX_IMAGES = 4;
   var MAX_SIDE = 1200;
   var SHADOW_MAX = 800 * 1024;
+  // 旧版图片/文字仍可能留在 localStorage；1.8M 字符 ≈ 3.5MB（UTF-16）
   var AUTO_CLEAN_AT = 1.8 * 1024 * 1024;
   var atBottom = true;
   var paintTimer = 0;
@@ -1102,7 +1504,9 @@
       autoProfile: true,
       profileEvery: 4,
       skeuo: true,
-      autoClean: true
+      autoClean: true,
+      lastExportAt: 0,
+      lastExportNagAt: 0
     };
   }
   function freshState() {
@@ -1187,10 +1591,18 @@
     saveTimer = setTimeout(flushSave, 200);
   }
   function stripOldImages(limit) {
+    // 只清旧版留在 localStorage 里的 data URL；IndexedDB 的图片引用不占这个配额
     var arr = [];
     state.convs.forEach(function (c) {
       (c.messages || []).forEach(function (m) {
-        if (m.images && m.images.length) arr.push(m);
+        if (
+          m.images &&
+          m.images.some(function (img) {
+            return typeof img === 'string';
+          })
+        ) {
+          arr.push(m);
+        }
       });
     });
     if (!arr.length) return [];
@@ -1199,8 +1611,16 @@
     });
     var removed = [];
     for (var i = 0; i < arr.length && removed.length < limit; i++) {
-      removed.push({ m: arr[i], imgs: arr[i].images });
-      delete arr[i].images;
+      var m = arr[i];
+      var legacy = m.images.filter(function (img) {
+        return typeof img === 'string';
+      });
+      var keep = m.images.filter(function (img) {
+        return typeof img !== 'string';
+      });
+      removed.push({ m: m, imgs: legacy });
+      if (keep.length) m.images = keep;
+      else delete m.images;
     }
     return removed;
   }
@@ -1237,7 +1657,7 @@
       persist(next);
       ui.dirty = true;
       scheduleBackup();
-      maybeAutoClean();
+      maybeAutoCleanLocal();
       return true;
     } catch (e) {
       /* 先试试释放旧版本的影子副本 */
@@ -1251,7 +1671,7 @@
         ui.dirty = true;
         scheduleBackup();
         toast('本地空间紧张，已释放旧备份副本');
-        maybeAutoClean();
+        maybeAutoCleanLocal();
         return true;
       } catch (e2) {
         /* 还不够，开始清图片 */
@@ -1287,13 +1707,13 @@
       scheduleBackup();
       toast('本地空间不足，已清理最早的 ' + imgCount + ' 张图片，文字保留');
       updateGuardNote();
-      maybeAutoClean();
+      maybeAutoCleanLocal();
       return true;
     }
 
     // 全清完还存不下：恢复图片，让用户先导出/清理对话
     removed.forEach(function (x) {
-      x.m.images = x.imgs;
+      x.m.images = (x.m.images || []).concat(x.imgs);
     });
     toast('本地存储已满：文字内容过多，请先导出备份再清理旧对话');
     updateGuardNote();
@@ -1375,12 +1795,32 @@
     var bar = document.getElementById('bar');
     if (bar) bar.classList.toggle('scrolled', chatEl.scrollTop > 4);
   }
-  function openLightbox(src) {
+  function openLightbox(src, owned) {
     var lb = document.getElementById('lightbox');
     var img = document.getElementById('lightboxImg');
     if (!lb || !img) return;
+    if (lightboxURL && lightboxURL !== src) {
+      try {
+        URL.revokeObjectURL(lightboxURL);
+      } catch (e) {}
+      lightboxURL = '';
+    }
+    if (owned) lightboxURL = src;
     img.src = src;
     lb.classList.add('on');
+  }
+
+  function closeLightbox() {
+    var lb = document.getElementById('lightbox');
+    var img = document.getElementById('lightboxImg');
+    if (lb) lb.classList.remove('on');
+    if (img) img.removeAttribute('src');
+    if (lightboxURL) {
+      try {
+        URL.revokeObjectURL(lightboxURL);
+      } catch (e) {}
+      lightboxURL = '';
+    }
   }
 
   function toast(msg) {
@@ -1420,7 +1860,18 @@
             ctx.fillStyle = '#ffffff';
             ctx.fillRect(0, 0, cv.width, cv.height);
             ctx.drawImage(img, 0, 0, cv.width, cv.height);
-            resolve(cv.toDataURL('image/jpeg', 0.8));
+            var done = function (blob) {
+              if (!blob) {
+                resolve(null);
+                return;
+              }
+              resolve({ blob: blob, w: cv.width, h: cv.height, url: URL.createObjectURL(blob) });
+            };
+            if (cv.toBlob) {
+              cv.toBlob(done, 'image/jpeg', 0.8);
+            } else {
+              done(dataURLToBlob(cv.toDataURL('image/jpeg', 0.8)));
+            }
           } catch (e) {
             resolve(null);
           }
@@ -1443,10 +1894,10 @@
     }
     box.hidden = false;
     box.innerHTML = ui.pending
-      .map(function (u, i) {
+      .map(function (p, i) {
         return (
           '<div class="thumb"><img src="' +
-          u +
+          p.url +
           '" alt="">' +
           '<button data-rm="' +
           i +
@@ -1466,11 +1917,11 @@
       return;
     }
     list = list.slice(0, room);
-    Promise.all(list.map(compressImage)).then(function (urls) {
+    Promise.all(list.map(compressImage)).then(function (items) {
       var ok = 0;
-      urls.forEach(function (u) {
-        if (u) {
-          ui.pending.push(u);
+      items.forEach(function (p) {
+        if (p) {
+          ui.pending.push(p);
           ok++;
         }
       });
@@ -2093,8 +2544,14 @@
           }
           if (m.role === 'user') {
             var atts = (m.images || [])
-              .map(function (u) {
-                return '<img class="att" src="' + u + '" alt="">';
+              .map(function (img) {
+                if (typeof img === 'string') {
+                  return '<img class="att" src="' + esc(img) + '" alt="">';
+                }
+                if (isImgRef(img)) {
+                  return '<img class="att" data-img-id="' + esc(img.id) + '" alt="">';
+                }
+                return '';
               })
               .join('');
             return (
@@ -2130,6 +2587,7 @@
         })
         .join('');
     chatEl.innerHTML = '<div class="wrap">' + html + '</div>';
+    hydrateRenderedImages();
     updateBar();
     updateScrollState();
   }
@@ -2274,6 +2732,13 @@
 
   function clearPending() {
     if (!ui.pending.length) return;
+    ui.pending.forEach(function (p) {
+      if (p && p.url) {
+        try {
+          URL.revokeObjectURL(p.url);
+        } catch (e) {}
+      }
+    });
     ui.pending = [];
     renderPreview();
     syncSend();
@@ -2281,6 +2746,7 @@
 
   function newConv() {
     ui.renderLimit = 60;
+    releaseImageCache();
     stopSpeech();
     clearPending();
     var cur = currentConv();
@@ -2323,6 +2789,7 @@
       return;
     }
     ui.renderLimit = 60;
+    releaseImageCache();
     stopSpeech();
     clearPending();
     state.currentId = id;
@@ -2352,22 +2819,28 @@
     var i = -1;
     for (var k = 0; k < state.convs.length; k++) if (state.convs[k].id === id) i = k;
     if (i < 0) return;
+    var gone = state.convs[i];
+    imgDelete(convImageIds(gone));
+    if (state.currentId === id) releaseImageCache();
     state.convs.splice(i, 1);
     if (state.currentId === id) state.currentId = state.convs.length ? state.convs[0].id : null;
     save();
     renderChat();
     renderDrawer();
+    refreshImageStats().then(updateGuardNote);
   }
 
   function deleteMessage(i) {
     var conv = currentConv();
     if (!conv || !conv.messages[i] || ui.streaming) return;
     if (tts.active) stopSpeech();
+    dropMessageImages(conv.messages[i]);
     conv.messages.splice(i, 1);
     conv.ctx = null;
     conv.updatedAt = Date.now();
     save();
     renderChat();
+    refreshImageStats().then(updateGuardNote);
   }
 
   function regenerate(i) {
@@ -2387,38 +2860,65 @@
       if (ui.abort) ui.abort.abort();
       return;
     }
+    if (ui.sending) return;
     stopSpeech();
     var text = inputEl.value.trim();
-    var imgs = ui.pending.slice();
-    if (!text && !imgs.length) return;
+    var pending = ui.pending.slice();
+    if (!text && !pending.length) return;
     var conv = ensureConv();
     if (!(state.settings.apiKey || '').trim()) {
       openSettings();
       toast('请先填写 API Key');
       return;
     }
-    if (imgs.length && state.settings.model !== 'deepseek-flash') {
+    requestPersistence();
+    if (pending.length && state.settings.model !== 'deepseek-flash') {
       state.settings.model = 'deepseek-flash';
       syncSeg('#segModel', state.settings.model);
       syncModelNote();
       updateBar();
       toast('识图需要 V4.1 Flash，已自动切换');
     }
-    conv.messages.push({ role: 'user', content: text, images: imgs, ts: Date.now() });
-    if (!conv.title || conv.title === '新对话') conv.title = titleFrom(conv);
-    conv.updatedAt = Date.now();
+
+    ui.sending = true;
     inputEl.value = '';
     voice.finalText = '';
-    ui.pending = [];
-    renderPreview();
+    clearPending();
     autosize();
     syncSend();
-    save();
-    atBottom = true;
-    renderChat();
-    scrollToBottom(true);
-    renderDrawer();
-    runAssistant(true);
+
+    // 图片先落 IndexedDB，成功后再把引用写进消息，避免消息指向不存在的图
+    Promise.all(pending.map(storePendingImage))
+      .then(function (items) {
+        ui.sending = false;
+        if (state.convs.indexOf(conv) < 0) return;
+        var imgs = items.filter(Boolean);
+        if (pending.length && imgs.length < pending.length) {
+          toast('有图片没能保存，已跳过');
+        }
+        var userMsg = { role: 'user', content: text, ts: Date.now() };
+        if (imgs.length) userMsg.images = imgs;
+        conv.messages.push(userMsg);
+        if (!conv.title || conv.title === '新对话') conv.title = titleFrom(conv);
+        conv.updatedAt = Date.now();
+        save();
+        atBottom = true;
+        renderChat();
+        scrollToBottom(true);
+        renderDrawer();
+        refreshImageStats().then(updateGuardNote);
+        maybeAutoCleanImages();
+        runAssistant(true);
+      })
+      .catch(function () {
+        ui.sending = false;
+        if (!inputEl.value.trim()) {
+          inputEl.value = text;
+          autosize();
+        }
+        syncSend();
+        toast('图片保存失败，先发文字');
+      });
   }
 
   function describeErr(err) {
@@ -2483,30 +2983,33 @@
     var retry = false;
     var retryKeep = 0;
 
-    return streamChat({
-      apiKey: s.apiKey.trim(),
-      model: s.model,
-      messages: apiMessages,
-      thinking: !!s.thinking,
-      effort: s.effort,
-      temperature: Number(s.temperature),
-      signal: ui.abort ? ui.abort.signal : undefined,
-      onContent: function (c) {
-        msg.content = c;
-        schedulePaint();
-      },
-      onReasoning: function (r) {
-        msg.reasoning = r;
-        schedulePaint();
-      },
-      onUsage: function (u) {
-        msg.usage = u;
-      },
-      web: useWeb,
-      onCitations: function (list) {
-        msg.citations = list;
-      }
-    })
+    return hydrateApiMessages(apiMessages)
+      .then(function (hydrated) {
+        return streamChat({
+          apiKey: s.apiKey.trim(),
+          model: s.model,
+          messages: hydrated,
+          thinking: !!s.thinking,
+          effort: s.effort,
+          temperature: Number(s.temperature),
+          signal: ui.abort ? ui.abort.signal : undefined,
+          onContent: function (c) {
+            msg.content = c;
+            schedulePaint();
+          },
+          onReasoning: function (r) {
+            msg.reasoning = r;
+            schedulePaint();
+          },
+          onUsage: function (u) {
+            msg.usage = u;
+          },
+          web: useWeb,
+          onCitations: function (list) {
+            msg.citations = list;
+          }
+        });
+      })
       .then(function (r) {
         msg.streaming = false;
         msg.usage = r.usage || msg.usage;
@@ -2587,7 +3090,7 @@
     } else {
       sendEl.classList.remove('stop');
       sendEl.innerHTML = ICON.send;
-      sendEl.disabled = !inputEl.value.trim() && !ui.pending.length;
+      sendEl.disabled = ui.sending || (!inputEl.value.trim() && !ui.pending.length);
     }
   }
 
@@ -2649,6 +3152,8 @@
     syncGeoUI();
     syncTimeUI();
     updateBackupNote();
+    refreshImageStats().then(updateGuardNote);
+    refreshQuota();
     updateGuardNote();
     fetchBalance(false);
     closeDrawer();
@@ -2998,7 +3503,19 @@
 
       var att = t.closest('.att');
       if (att) {
-        openLightbox(att.getAttribute('src'));
+        var src = att.getAttribute('src');
+        if (src) {
+          openLightbox(src);
+          return;
+        }
+        var imgId = att.getAttribute('data-img-id');
+        if (imgId) {
+          imgGet(imgId)
+            .then(function (rec) {
+              if (rec && rec.blob) openLightbox(URL.createObjectURL(rec.blob), true);
+            })
+            .catch(function () {});
+        }
         return;
       }
 
@@ -3139,12 +3656,17 @@
     $('#preview').addEventListener('click', function (e) {
       var b = e.target.closest('[data-rm]');
       if (!b) return;
-      ui.pending.splice(Number(b.getAttribute('data-rm')), 1);
+      var gone = ui.pending.splice(Number(b.getAttribute('data-rm')), 1)[0];
+      if (gone && gone.url) {
+        try {
+          URL.revokeObjectURL(gone.url);
+        } catch (err) {}
+      }
       renderPreview();
       syncSend();
     });
     $('#lightbox').addEventListener('click', function () {
-      this.classList.remove('on');
+      closeLightbox();
     });
 
     document.querySelectorAll('#segTtsAuto button').forEach(function (b) {
@@ -3229,7 +3751,10 @@
         state.settings.autoClean = b.getAttribute('data-v') !== 'off';
         syncSeg('#segAutoClean', state.settings.autoClean ? 'on' : 'off');
         save();
-        if (state.settings.autoClean) maybeAutoClean();
+        if (state.settings.autoClean) {
+          maybeAutoCleanLocal();
+          maybeAutoCleanImages();
+        }
       });
     });
     document.querySelectorAll('#segSkeuo button').forEach(function (b) {
@@ -3371,6 +3896,9 @@
       var ok = flushSave();
       renderChat();
       updateGuardNote();
+      setTimeout(function () {
+        refreshImageStats().then(updateGuardNote);
+      }, 300);
       if (ok === false) toast('已清理 ' + n + ' 张图片，但文字仍然过多，请先导出备份');
       else toast(n ? '已清理 ' + n + ' 张旧图片，文字保留' : '没有可清理的旧图片');
     });
@@ -3388,11 +3916,15 @@
       }
       state.convs = [];
       state.currentId = null;
+      releaseImageCache();
+      clearPending();
+      imgClear();
       save();
       renderChat();
       renderDrawer();
       b.classList.remove('arm');
       b.textContent = '清空全部对话';
+      refreshImageStats().then(updateGuardNote);
       toast('已清空');
     });
 
@@ -3400,7 +3932,7 @@
       if (e.key !== 'Escape') return;
       var lb = $('#lightbox');
       if (lb && lb.classList.contains('on')) {
-        lb.classList.remove('on');
+        closeLightbox();
         return;
       }
       if ($('#settings').classList.contains('on')) {
@@ -3498,9 +4030,9 @@
   }
 
   /* ---------- 自动备份到电脑 ---------- */
-  function backupPayload() {
+  function backupHeader(convs) {
     var s = state.settings;
-    return JSON.stringify({
+    return {
       app: 'deepseek-chat',
       version: 2,
       savedAt: new Date().toISOString(),
@@ -3520,7 +4052,19 @@
         ttsRate: s.ttsRate
       },
       currentId: state.currentId,
-      convs: state.convs
+      convs: convs
+    };
+  }
+
+  // 同步版本给 sendBeacon 用：图片只带引用，不带 data URL
+  function backupPayload() {
+    return JSON.stringify(backupHeader(state.convs));
+  }
+
+  // 异步版本给正常备份用：把 IDB 图片回填成 data URL，电脑上的快照才是完整可恢复的
+  function backupPayloadAsync() {
+    return hydrateConvsForExport(state.convs).then(function (convs) {
+      return JSON.stringify(backupHeader(convs));
     });
   }
 
@@ -3676,28 +4220,24 @@
       });
   }
 
-  function pruneImages(convs, keep) {
+  function pruneImages(convs, keep, legacyOnly) {
     keep = Math.max(0, Number(keep) || 0);
     var n = 0;
     (convs || []).forEach(function (c) {
       var msgs = c.messages || [];
       var cut = Math.max(0, msgs.length - keep);
       for (var i = 0; i < cut; i++) {
-        var m = msgs[i];
-        if (m.images && m.images.length) {
-          n += m.images.length;
-          delete m.images;
-        }
+        n += dropMessageImages(msgs[i], legacyOnly);
       }
     });
     return n;
   }
 
-  function pruneOldImages(keep) {
-    return pruneImages(state.convs, Math.max(2, Number(keep) || 8));
+  function pruneOldImages(keep, legacyOnly) {
+    return pruneImages(state.convs, Math.max(2, Number(keep) || 8), legacyOnly);
   }
 
-  function maybeAutoClean() {
+  function maybeAutoCleanLocal() {
     if (state.settings.autoClean === false) return;
     var json;
     try {
@@ -3706,17 +4246,48 @@
       return;
     }
     if (json.length <= AUTO_CLEAN_AT) return;
-    var n = pruneOldImages(8);
+    // localStorage 只受旧版 data URL 影响，别误删 IndexedDB 里的新图片
+    var n = pruneOldImages(8, true);
     if (!n) return;
     try {
       persist(JSON.stringify(state));
       ui.dirty = true;
       scheduleBackup();
       updateGuardNote();
-      toast('本地空间偏满，已自动清理 ' + n + ' 张旧图片（保留最近 8 条）');
+      toast('本地文字偏满，已自动清理 ' + n + ' 张旧图片（保留最近 8 条）');
     } catch (e2) {
       toast('自动清理后仍然存不下，请先导出备份');
     }
+  }
+
+  function maybeAutoCleanImages() {
+    if (state.settings.autoClean === false) return;
+    refreshImageStats()
+      .then(function (s) {
+        if (!s.count) return false;
+        if (s.bytes > IMG_SOFT_LIMIT) return true;
+        if (!navigator.storage || !navigator.storage.estimate) return false;
+        return navigator.storage
+          .estimate()
+          .then(function (e) {
+            return !!(e && e.quota && e.usage > e.quota * 0.8);
+          })
+          .catch(function () {
+            return false;
+          });
+      })
+      .then(function (need) {
+        if (!need) return;
+        var n = pruneOldImages(8);
+        if (!n) return;
+        flushSave();
+        renderChat();
+        updateGuardNote();
+        setTimeout(function () {
+          refreshImageStats().then(updateGuardNote);
+        }, 300);
+        toast('图片空间偏满，已清理 ' + n + ' 张旧图片（保留最近 8 条）');
+      });
   }
 
   function updateGuardNote() {
@@ -3726,32 +4297,54 @@
     try {
       json = JSON.stringify(state);
     } catch (e) {}
-    var bytes = json ? new Blob([json]).size : 0;
+    var bytes = json ? storageBytes(json) : 0;
     var sizeText =
       bytes < 1024 * 1024
         ? (bytes / 1024).toFixed(bytes < 10240 ? 1 : 0) + ' KB'
         : (bytes / 1024 / 1024).toFixed(2) + ' MB';
     var tight = bytes > 4 * 1024 * 1024;
-    var imgCount = 0;
+    var legacyImgs = 0;
     state.convs.forEach(function (c) {
       (c.messages || []).forEach(function (m) {
-        if (m.images) imgCount += m.images.length;
+        (m.images || []).forEach(function (img) {
+          if (typeof img === 'string') legacyImgs++;
+        });
       });
     });
     var le = state.settings.lastExportAt;
-    var exportTxt = le
-      ? new Date(le).getMonth() + 1 + '/' + new Date(le).getDate()
-      : '<span class="warn">从未导出</span>';
+    var days = daysSince(le);
+    var exportTxt;
+    if (days === null) {
+      exportTxt = '<span class="warn">从未导出</span>';
+    } else {
+      var dt = new Date(le);
+      var rel = days === 0 ? '今天' : days === 1 ? '昨天' : days + ' 天前';
+      exportTxt = dt.getMonth() + 1 + '/' + dt.getDate() + '（' + rel + '）';
+      if (days >= 30) {
+        exportTxt = '<span class="warn">' + exportTxt + '，建议再导一次</span>';
+      }
+    }
+    var imgLine = imgStatsState.count
+      ? '<b>图片</b> ' +
+        imgStatsState.count +
+        ' 张 · ' +
+        fmtSize(imgStatsState.bytes) +
+        '（IndexedDB）' +
+        (ui.quota ? ' · 配额约 ' + fmtSize(ui.quota) : '')
+      : '<b>图片</b> 暂无';
+    if (legacyImgs) {
+      imgLine +=
+        '<br><b>旧版图片</b> ' +
+        legacyImgs +
+        ' 张（仍在文字存储里，可点上方「清理旧图片」）';
+    }
     el.innerHTML =
-      '<b>本地占用</b> ' +
+      '<b>文字</b> ' +
       sizeText +
       ' / 约 5 MB' +
       (tight ? ' <span class="warn">偏满</span>' : '') +
       '<br>' +
-      '<b>图片</b> ' +
-      imgCount +
-      ' 张' +
-      (imgCount ? '（可点上方「清理旧图片」）' : '') +
+      imgLine +
       '<br>' +
       '<b>最近导出</b> ' +
       exportTxt +
@@ -3806,8 +4399,28 @@
         if (rb) rb.style.display = ok ? '' : 'none';
         if (sb) sb.style.display = ok ? '' : 'none';
         updateBackupNote();
+        if (!ok) maybeExportNag();
         return ok;
       });
+  }
+
+  function maybeExportNag() {
+    // 只在没有电脑备份的托管模式下提醒；本地服务模式有自动备份，不打扰
+    if (ui.serverMode !== false) return;
+    if (!hasAnyMessages()) return;
+    var days = daysSince(state.settings.lastExportAt);
+    if (days !== null && days < 30) return;
+    var last = Number(state.settings.lastExportNagAt) || 0;
+    if (last && Date.now() - last < 7 * 86400000) return;
+    state.settings.lastExportNagAt = Date.now();
+    save();
+    setTimeout(function () {
+      toast(
+        days === null
+          ? '还没导出过备份：iOS 清理网站数据会把对话一起清掉'
+          : '已经 ' + days + ' 天没导出备份了，去设置里导一次'
+      );
+    }, 3000);
   }
 
   function hasAnyMessages() {
@@ -3845,17 +4458,16 @@
   function pushBackup(silent) {
     if (ui.serverMode === false) return Promise.resolve(false);
     if (!hasAnyMessages()) return Promise.resolve(false);
-    var body;
-    try {
-      body = backupPayload();
-    } catch (e) {
-      return Promise.resolve(false);
-    }
-    return fetch('/api/backup', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: body
-    })
+    if (ui.backupBusy) return Promise.resolve(false);
+    ui.backupBusy = true;
+    return backupPayloadAsync()
+      .then(function (body) {
+        return fetch('/api/backup', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: body
+        });
+      })
       .then(function (r) {
         return r.json();
       })
@@ -3875,6 +4487,10 @@
         updateBackupNote();
         if (!silent) toast('备份失败：' + ui.backupErr);
         return false;
+      })
+      .then(function (ok) {
+        ui.backupBusy = false;
+        return ok;
       });
   }
 
@@ -4040,28 +4656,106 @@
   }
 
   function exportData() {
-    state.settings.lastExportAt = Date.now();
-    save();
-    var pay = {
-      app: 'deepseek-chat',
-      version: 1,
-      exportedAt: new Date().toISOString(),
-      settings: {
-        model: state.settings.model,
-        system: state.settings.system,
-        userPersona: state.settings.userPersona,
-        relationship: state.settings.relationship,
-        temperature: state.settings.temperature,
-        keepTurns: state.settings.keepTurns,
-        theme: state.settings.theme,
-        memLevel: state.settings.memLevel
-      },
-      convs: state.convs
-    };
-    download(
-      'deepseek-chat-backup-' + new Date().toISOString().slice(0, 10) + '.json',
-      JSON.stringify(pay, null, 2)
-    );
+    requestPersistence();
+    toast('正在整理备份…');
+    hydrateConvsForExport(state.convs)
+      .then(function (convs) {
+        var pay = {
+          app: 'deepseek-chat',
+          version: 1,
+          exportedAt: new Date().toISOString(),
+          settings: {
+            model: state.settings.model,
+            system: state.settings.system,
+            userPersona: state.settings.userPersona,
+            relationship: state.settings.relationship,
+            temperature: state.settings.temperature,
+            keepTurns: state.settings.keepTurns,
+            theme: state.settings.theme,
+            memLevel: state.settings.memLevel
+          },
+          convs: convs
+        };
+        var text = JSON.stringify(pay, null, 2);
+        var size = new Blob([text]).size;
+        if (
+          size > 30 * 1024 * 1024 &&
+          !confirm('备份约 ' + fmtSize(size) + '，iOS 上可能较慢，继续导出？')
+        ) {
+          toast('已取消导出');
+          return;
+        }
+        state.settings.lastExportAt = Date.now();
+        save();
+        download(
+          'deepseek-chat-backup-' + new Date().toISOString().slice(0, 10) + '.json',
+          text
+        );
+        updateGuardNote();
+      })
+      .catch(function (e) {
+        toast('导出失败：' + ((e && e.message) || '图片读取失败'));
+      });
+  }
+
+  function hydrateImportedImages(conv) {
+    return (conv.messages || [])
+      .reduce(function (chain, m) {
+        return chain.then(function () {
+          if (!m.images || !m.images.length) return;
+          return Promise.all(
+            m.images.map(function (img) {
+              if (typeof img !== 'string' || img.indexOf('data:') !== 0) return img;
+              var blob = dataURLToBlob(img);
+              if (!blob) return '';
+              var id = uid();
+              return imgPut({
+                id: id,
+                blob: blob,
+                w: 0,
+                h: 0,
+                size: blob.size || 0,
+                at: Date.now()
+              })
+                .then(function () {
+                  return { id: id, w: 0, h: 0, type: blob.type || 'image/jpeg' };
+                })
+                .catch(function () {
+                  return img;
+                });
+            })
+          ).then(function (list) {
+            var clean = list.filter(Boolean);
+            if (clean.length) m.images = clean;
+            else delete m.images;
+          });
+        });
+      }, Promise.resolve());
+  }
+
+  function importConvs(convs) {
+    var added = 0;
+    return convs
+      .reduce(function (chain, c) {
+        return chain.then(function () {
+          if (!c || !Array.isArray(c.messages)) return;
+          c.id = c.id || uid();
+          if (
+            state.convs.some(function (x) {
+              return x.id === c.id;
+            })
+          ) {
+            c.id = uid();
+          }
+          return hydrateImportedImages(c).then(function () {
+            state.convs.push(c);
+            added++;
+          });
+        });
+      }, Promise.resolve())
+      .then(function () {
+        return added;
+      });
   }
 
   function importData(e) {
@@ -4069,33 +4763,34 @@
     if (!f) return;
     var fr = new FileReader();
     fr.onload = function () {
+      var convs;
       try {
         var j = JSON.parse(String(fr.result));
-        var convs = Array.isArray(j.convs) ? j.convs : Array.isArray(j) ? j : null;
+        convs = Array.isArray(j.convs) ? j.convs : Array.isArray(j) ? j : null;
         if (!convs) throw new Error('格式不正确');
         adoptConvProfile(convs, j.settings || {});
-        var added = 0;
-        convs.forEach(function (c) {
-          if (!c || !Array.isArray(c.messages)) return;
-          c.id = c.id || uid();
-          if (
-            state.convs.some(function (x) {
-              return x.id === c.id;
-            })
-          )
-            c.id = uid();
-          state.convs.push(c);
-          added++;
-        });
-        if (!state.currentId && state.convs.length) state.currentId = state.convs[0].id;
-        save();
-        renderChat();
-        renderDrawer();
-        toast('已导入 ' + added + ' 个会话');
       } catch (err) {
         toast('导入失败：文件格式不正确');
+        e.target.value = '';
+        return;
       }
-      e.target.value = '';
+      toast('正在导入…');
+      importConvs(convs)
+        .then(function (added) {
+          if (!state.currentId && state.convs.length) state.currentId = state.convs[0].id;
+          save();
+          renderChat();
+          renderDrawer();
+          refreshImageStats().then(updateGuardNote);
+          maybeAutoCleanImages();
+          toast('已导入 ' + added + ' 个会话');
+        })
+        .catch(function (err) {
+          toast('导入失败：' + ((err && err.message) || '图片写入失败'));
+        })
+        .then(function () {
+          e.target.value = '';
+        });
     };
     fr.readAsText(f);
   }
@@ -4135,7 +4830,12 @@
     syncSend();
     autosize();
     fitViewport();
-    setTimeout(maybeAutoClean, 1800);
+    refreshImageStats().then(updateGuardNote);
+    refreshQuota();
+    setTimeout(function () {
+      maybeAutoCleanLocal();
+      maybeAutoCleanImages();
+    }, 1800);
   }
 
   function showFatal(msg) {

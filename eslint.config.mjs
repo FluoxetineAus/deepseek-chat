@@ -11,7 +11,8 @@ const browser = {
   SpeechSynthesisUtterance: 'readonly', speechSynthesis: 'readonly', matchMedia: 'readonly',
   getComputedStyle: 'readonly', MutationObserver: 'readonly', ResizeObserver: 'readonly',
   Intl: 'readonly', Intl_: 'readonly', structuredClone: 'readonly', crypto: 'readonly',
-  atob: 'readonly', btoa: 'readonly', module: 'writable', globalThis: 'readonly'
+  atob: 'readonly', btoa: 'readonly', indexedDB: 'readonly', IDBKeyRange: 'readonly',
+  confirm: 'readonly', module: 'writable', globalThis: 'readonly'
 };
 
 const node = {
