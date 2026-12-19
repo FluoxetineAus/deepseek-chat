@@ -85,6 +85,22 @@
     return Math.floor(diff / 86400000);
   }
 
+  function isAvatarData(url) {
+    return (
+      typeof url === 'string' &&
+      url.length <= 400000 &&
+      /^data:image\/[a-zA-Z0-9.+-]+;base64,/.test(url)
+    );
+  }
+
+  function avatarOf(settings) {
+    return settings && isAvatarData(settings.avatar) ? settings.avatar : 'avatar.jpg';
+  }
+
+  function heroOf(settings) {
+    return settings && isAvatarData(settings.avatar) ? settings.avatar : 'icon-180.png';
+  }
+
   function estTokens(msgs) {
     var n = 0;
     for (var i = 0; i < msgs.length; i++) {
@@ -1041,6 +1057,9 @@
     dataURLToBlob: dataURLToBlob,
     storageBytes: storageBytes,
     daysSince: daysSince,
+    isAvatarData: isAvatarData,
+    avatarOf: avatarOf,
+    heroOf: heroOf,
     buildCompactPrompt: buildCompactPrompt,
     stripForSpeech: stripForSpeech,
     nowLine: nowLine,
@@ -1505,6 +1524,7 @@
       profileEvery: 4,
       skeuo: true,
       autoClean: true,
+      avatar: '',
       lastExportAt: 0,
       lastExportNagAt: 0
     };
@@ -1527,6 +1547,7 @@
               }, 800);
               var st0 = freshState();
               st0.settings = Object.assign(defaultSettings(), sh.settings || {});
+              if (!isAvatarData(st0.settings.avatar)) st0.settings.avatar = '';
               st0.convs = sh.convs;
               adoptConvProfile(st0.convs, st0.settings);
               st0.currentId = sh.currentId || (sh.convs[0] && sh.convs[0].id) || null;
@@ -1561,6 +1582,7 @@
         st.settings.model = 'deepseek-flash';
       }
       st.settings.keepTurns = normalizeKeepTurns(st.settings.keepTurns);
+      if (!isAvatarData(st.settings.avatar)) st.settings.avatar = '';
       if (typeof st.settings.thinking !== 'boolean') st.settings.thinking = true;
       if (!st.settings.effort) st.settings.effort = 'high';
       if (!MEM_LEVELS[st.settings.memLevel]) st.settings.memLevel = 'rich';
@@ -1758,6 +1780,21 @@
     }
     return null;
   }
+
+  function avatarSrc() {
+    return avatarOf(state.settings);
+  }
+
+  function heroSrc() {
+    return heroOf(state.settings);
+  }
+
+  function syncAvatarUI() {
+    var p = document.getElementById('avatarPreview');
+    if (p) p.src = avatarSrc();
+    var r = document.getElementById('btnAvatarReset');
+    if (r) r.style.display = state.settings.avatar ? '' : 'none';
+  }
   function titleFrom(conv) {
     for (var i = 0; i < conv.messages.length; i++) {
       if (conv.messages[i].role === 'user') {
@@ -1880,6 +1917,68 @@
       };
       fr.readAsDataURL(file);
     });
+  }
+
+  function compressAvatar(file) {
+    return new Promise(function (resolve) {
+      if (!/^image\//.test(file.type) && !/\.(jpe?g|png|gif|webp|heic|heif)$/i.test(file.name)) {
+        resolve('');
+        return;
+      }
+      var fr = new FileReader();
+      fr.onerror = function () {
+        resolve('');
+      };
+      fr.onload = function () {
+        var img = new Image();
+        img.onerror = function () {
+          resolve('');
+        };
+        img.onload = function () {
+          try {
+            var w = img.naturalWidth || img.width;
+            var h = img.naturalHeight || img.height;
+            var side = Math.min(w, h);
+            var size = 256;
+            var cv = document.createElement('canvas');
+            cv.width = size;
+            cv.height = size;
+            var ctx = cv.getContext('2d');
+            ctx.fillStyle = '#ffffff';
+            ctx.fillRect(0, 0, size, size);
+            ctx.drawImage(img, (w - side) / 2, (h - side) / 2, side, side, 0, 0, size, size);
+            resolve(cv.toDataURL('image/jpeg', 0.85));
+          } catch (e) {
+            resolve('');
+          }
+        };
+        img.src = fr.result;
+      };
+      fr.readAsDataURL(file);
+    });
+  }
+
+  function setAvatar(file) {
+    compressAvatar(file).then(function (url) {
+      if (!isAvatarData(url)) {
+        toast('这张图片读不出来，换 JPG/PNG 试试');
+        return;
+      }
+      state.settings.avatar = url;
+      save();
+      syncAvatarUI();
+      renderChat();
+      toast('头像已更新');
+    });
+  }
+
+  function resetAvatar() {
+    if (!state.settings.avatar) return;
+    state.settings.avatar = '';
+    save();
+    syncAvatarUI();
+    renderChat();
+    toast('已恢复默认头像');
   }
 
   function renderPreview() {
@@ -2354,7 +2453,7 @@
     if (ui.foundBackup) {
       return (
         '<div class="empty">' +
-        '<img class="logo" src="icon-180.png" alt="" width="74" height="74">' +
+        '<img class="logo" src="' + esc(heroSrc()) + '" alt="" width="74" height="74">' +
         '<div class="greet">检测到备份</div>' +
         '<h1>这里还没有对话</h1>' +
         '<p>电脑上存着 <b>' +
@@ -2372,7 +2471,7 @@
     if (!hasKey) {
       return (
         '<div class="empty">' +
-        '<img class="logo" src="icon-180.png" alt="" width="74" height="74">' +
+        '<img class="logo" src="' + esc(heroSrc()) + '" alt="" width="74" height="74">' +
         '<div class="greet">' +
         esc(greeting()) +
         ' · ' +
@@ -2387,7 +2486,7 @@
     }
     return (
       '<div class="empty">' +
-      '<img class="logo" src="icon-180.png" alt="" width="74" height="74">' +
+      '<img class="logo" src="' + esc(heroSrc()) + '" alt="" width="74" height="74">' +
       '<div class="greet">' +
       esc(greeting()) +
       ' · ' +
@@ -2574,7 +2673,7 @@
             '" data-i="' +
             i +
             '">' +
-            '<div class="head"><img class="avatar" src="avatar.jpg" alt="" width="31" height="31">' +
+            '<div class="head"><img class="avatar" src="' + esc(avatarSrc()) + '" alt="" width="31" height="31">' +
             '<div class="who">DeepSeek' +
             (m.proactive ? '<span class="tag">主动</span>' : '') +
             '</div></div>' +
@@ -3146,6 +3245,7 @@
     syncTtsNote();
     syncSeg('#segTheme', s.theme);
     syncSeg('#segSkeuo', s.skeuo === false ? 'off' : 'on');
+    syncAvatarUI();
     syncSeg('#segAutoClean', s.autoClean === false ? 'off' : 'on');
     syncModelNote();
     syncKeyNote();
@@ -3773,6 +3873,15 @@
         save();
       });
     });
+    $('#btnAvatar').addEventListener('click', function () {
+      $('#fileAvatar').click();
+    });
+    $('#fileAvatar').addEventListener('change', function (e) {
+      var f = e.target.files && e.target.files[0];
+      if (f) setAvatar(f);
+      e.target.value = '';
+    });
+    $('#btnAvatarReset').addEventListener('click', resetAvatar);
 
     // data ops
     $('#inpMemory').addEventListener('input', function () {
@@ -4049,7 +4158,8 @@
         memLevel: s.memLevel,
         ttsAuto: s.ttsAuto,
         ttsVoice: s.ttsVoice,
-        ttsRate: s.ttsRate
+        ttsRate: s.ttsRate,
+        avatar: isAvatarData(s.avatar) ? s.avatar : ''
       },
       currentId: state.currentId,
       convs: convs
@@ -4500,6 +4610,9 @@
     if (!convs.length) throw new Error('备份里没有对话');
     // 老备份只有全局 system：导入时给每个对话落一份独立副本
     adoptConvProfile(convs, data.settings || {});
+    if (data.settings && isAvatarData(data.settings.avatar)) {
+      state.settings.avatar = data.settings.avatar;
+    }
     var added = 0,
       replaced = 0;
     var byId = {};
@@ -4522,6 +4635,7 @@
     if (!state.currentId && state.convs.length) state.currentId = state.convs[0].id;
     ui.foundBackup = 0;
     flushSave();
+    syncAvatarUI();
     renderChat();
     renderDrawer();
     return { added: added, replaced: replaced };
@@ -4672,7 +4786,8 @@
             temperature: state.settings.temperature,
             keepTurns: state.settings.keepTurns,
             theme: state.settings.theme,
-            memLevel: state.settings.memLevel
+            memLevel: state.settings.memLevel,
+            avatar: isAvatarData(state.settings.avatar) ? state.settings.avatar : ''
           },
           convs: convs
         };
@@ -4769,6 +4884,9 @@
         convs = Array.isArray(j.convs) ? j.convs : Array.isArray(j) ? j : null;
         if (!convs) throw new Error('格式不正确');
         adoptConvProfile(convs, j.settings || {});
+        if (j.settings && isAvatarData(j.settings.avatar)) {
+          state.settings.avatar = j.settings.avatar;
+        }
       } catch (err) {
         toast('导入失败：文件格式不正确');
         e.target.value = '';
@@ -4779,6 +4897,7 @@
         .then(function (added) {
           if (!state.currentId && state.convs.length) state.currentId = state.convs[0].id;
           save();
+          syncAvatarUI();
           renderChat();
           renderDrawer();
           refreshImageStats().then(updateGuardNote);
@@ -4805,6 +4924,7 @@
     }
     syncHint();
     bind();
+    syncAvatarUI();
     // 禁止双指缩放（iOS Safari 会忽略 viewport 的 user-scalable，这里再兜一层）
     ['gesturestart', 'gesturechange', 'gestureend'].forEach(function (ev) {
       document.addEventListener(

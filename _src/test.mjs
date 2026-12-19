@@ -125,6 +125,19 @@ ok('清理旧图时 legacyOnly 不碰 IndexedDB 引用', () => {
   assert.deepEqual(convs[0].messages[2].images, [{ id: 'img-1', w: 1, h: 1 }]);
 });
 
+ok('头像数据校验与默认回退', () => {
+  const custom = 'data:image/jpeg;base64,abc';
+  assert.equal(app.isAvatarData(custom), true);
+  assert.equal(app.isAvatarData('https://example.com/a.jpg'), false);
+  assert.equal(app.isAvatarData(''), false);
+  assert.equal(app.avatarOf({}), 'avatar.jpg');
+  assert.equal(app.avatarOf({ avatar: custom }), custom);
+  assert.equal(app.heroOf({}), 'icon-180.png');
+  assert.equal(app.heroOf({ avatar: custom }), custom);
+  assert.equal(app.avatarOf({ avatar: 'javascript:alert(1)' }), 'avatar.jpg');
+  assert.equal(app.isAvatarData('data:image/jpeg;base64,' + 'a'.repeat(400001)), false);
+});
+
 ok('toApiContent 忽略尚未换成 data URL 的图片引用', () => {
   const out = app.toApiContent({ content: '看图', images: [{ id: 'img-1' }] });
   assert.deepEqual(out, [{ type: 'text', text: '看图' }]);

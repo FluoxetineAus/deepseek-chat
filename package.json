@@ -1,6 +1,6 @@
 {
   "name": "deepseek-chat",
-  "version": "3.11.0",
+  "version": "3.12.0",
   "private": true,
   "description": "iPhone 上的 DeepSeek 网页聊天应用（单文件、无框架、无后端）",
   "scripts": {
