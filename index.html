@@ -621,60 +621,6 @@ html[data-resolved='light'] .body code {
   font-family: ui-monospace, 'SF Mono', SFMono-Regular, Menlo, monospace;
 }
 
-/* 思考过程 */
-.think {
-  margin: 0 0 13px;
-}
-.think > summary {
-  list-style: none;
-  cursor: pointer;
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  font-size: 12.5px;
-  font-weight: 500;
-  color: var(--dim);
-  padding: 5px 12px;
-  border-radius: 999px;
-  background: var(--glass-2);
-  border: 1px solid var(--stroke);
-  transition: border-color 0.2s;
-}
-.think > summary::-webkit-details-marker {
-  display: none;
-}
-.think > summary::before {
-  content: '';
-  width: 0;
-  height: 0;
-  border-left: 4.5px solid currentColor;
-  border-top: 3.5px solid transparent;
-  border-bottom: 3.5px solid transparent;
-  transition: transform 0.2s var(--ease);
-  opacity: 0.8;
-}
-.think[open] > summary::before {
-  transform: rotate(90deg);
-}
-.think[open] > summary {
-  border-color: var(--stroke-2);
-  color: var(--text-2);
-}
-.think .th {
-  margin-top: 9px;
-  padding: 11px 14px;
-  border-radius: var(--r-md);
-  border: 1px dashed var(--stroke-2);
-  background: var(--glass-2);
-  font-size: 13.5px;
-  line-height: 1.66;
-  color: var(--dim);
-  white-space: pre-wrap;
-  word-break: break-word;
-  max-height: 320px;
-  overflow-y: auto;
-}
-
 /* 光标 */
 .caret {
   display: inline-block;
@@ -699,6 +645,20 @@ html[data-resolved='light'] .body code {
 }
 
 /* 等待首字 */
+.loading {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 4px 0;
+}
+.loading .typing {
+  padding: 0;
+}
+.loading-t {
+  font-size: 12.5px;
+  color: var(--dim);
+  letter-spacing: 0.01em;
+}
 .typing {
   display: inline-flex;
   gap: 6px;
@@ -3215,25 +3175,6 @@ html:not(.skeuo) .body td {
   padding: 9px 13px;
 }
 
-/* 思考过程：从胶囊改成一行克制的摘要 */
-html:not(.skeuo) .think > summary {
-  background: transparent;
-  border-color: transparent;
-  padding: 4px 0;
-  border-radius: 0;
-  font-size: 12px;
-  letter-spacing: 0.01em;
-}
-html:not(.skeuo) .think[open] > summary {
-  border-color: transparent;
-  color: var(--text-2);
-}
-html:not(.skeuo) .think .th {
-  border-radius: 12px;
-  background: var(--glass-2);
-  border-style: solid;
-}
-
 /* 空状态：大标题用衬线，卡片去掉高光 */
 html:not(.skeuo) .logo {
   width: 72px;
@@ -3549,7 +3490,7 @@ html:not(.skeuo) .drop {
             <button data-v="on">开启</button>
             <button data-v="off">关闭</button>
           </div>
-          <div class="desc">开启时先推理再作答，更准但更慢。关闭后「温度」才生效。</div>
+          <div class="desc">开启时先推理再作答，更准但更慢；推理内容不会显示。关闭后「温度」才生效。</div>
         </div>
 
         <div class="field" id="effortField">
@@ -3781,7 +3722,7 @@ html:not(.skeuo) .drop {
     </div>
     </div>
 
-    <div class="ver">DeepSeek Chat v3.13 · 对话仅保存在本机</div>
+    <div class="ver">DeepSeek Chat v3.14 · 对话仅保存在本机</div>
   </div>
 </section>
 
@@ -6306,24 +6247,19 @@ html:not(.skeuo) .drop {
     );
   }
 
-  function thinkHTML(text) {
-    return (
-      '<details class="think"><summary>思考过程 · ' +
-      text.length +
-      ' 字</summary><div class="th">' +
-      esc(text) +
-      '</div></details>'
-    );
-  }
-
   function bodyHTML(m, i) {
     var h = '';
-    if (m.reasoning) h += thinkHTML(m.reasoning);
     var inner;
     if (m.content) inner = renderMD(m.content) + (m.streaming ? '<span class="caret"></span>' : '');
     else if (m.streaming && m.web) inner = '<div class="searchhint">正在联网搜索…</div>';
-    else if (m.streaming) inner = '<div class="typing"><i></i><i></i><i></i></div>';
-    else inner = '';
+    else if (m.streaming) {
+      inner =
+        '<div class="loading' +
+        (m.thinking ? ' thinking' : '') +
+        '"><span class="typing"><i></i><i></i><i></i></span>' +
+        (m.thinking ? '<span class="loading-t">正在思考…</span>' : '') +
+        '</div>';
+    } else inner = '';
     h += '<div class="md">' + inner + '</div>';
 
     if (m.citations && m.citations.length) {
@@ -6590,13 +6526,18 @@ html:not(.skeuo) .drop {
     var md = node.querySelector('.md');
     if (!md) return;
 
-    if (ui.msg.reasoning && !node.querySelector('.think')) {
-      renderChat();
-      scrollToBottom();
-      return;
+    if (!ui.msg.content) {
+      var load = node.querySelector('.loading');
+      if (load && ui.msg.thinking && !load.classList.contains('thinking')) {
+        load.classList.add('thinking');
+        if (!load.querySelector('.loading-t')) {
+          var label = document.createElement('span');
+          label.className = 'loading-t';
+          label.textContent = '正在思考…';
+          load.appendChild(label);
+        }
+      }
     }
-    var th = node.querySelector('.think .th');
-    if (th && ui.msg.reasoning) th.textContent = ui.msg.reasoning;
     if (ui.msg.content) md.innerHTML = renderMD(ui.msg.content) + '<span class="caret"></span>';
     if (tts.active && tts.idx === ui.idx) pumpSpeech(ui.msg.content);
     scrollToBottom();
@@ -6853,10 +6794,10 @@ html:not(.skeuo) .drop {
     var msg = {
       role: 'assistant',
       content: '',
-      reasoning: '',
       ts: Date.now(),
       streaming: true,
-      web: useWeb
+      web: useWeb,
+      thinking: !!s.thinking
     };
     conv.messages.push(msg);
     var idx = conv.messages.length - 1;
@@ -6888,11 +6829,15 @@ html:not(.skeuo) .drop {
           signal: ui.abort ? ui.abort.signal : undefined,
           onContent: function (c) {
             msg.content = c;
+            msg.thinking = false;
             schedulePaint();
           },
-          onReasoning: function (r) {
-            msg.reasoning = r;
-            schedulePaint();
+          onReasoning: function () {
+            // 推理内容不展示、不落盘，只保留加载状态
+            if (!msg.thinking) {
+              msg.thinking = true;
+              schedulePaint();
+            }
           },
           onUsage: function (u) {
             msg.usage = u;
@@ -6921,7 +6866,7 @@ html:not(.skeuo) .drop {
       .catch(function (err) {
         msg.streaming = false;
         if (err && err.name === 'AbortError') {
-          if (!msg.content && !msg.reasoning) {
+          if (!msg.content) {
             conv.messages.splice(idx, 1);
             removed = true;
           } else msg.stopped = true;
@@ -6943,6 +6888,7 @@ html:not(.skeuo) .drop {
         }
       })
       .then(function () {
+        msg.thinking = false;
         ui.streaming = false;
         ui.abort = null;
         ui.msg = null;

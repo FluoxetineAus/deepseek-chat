@@ -2512,24 +2512,19 @@
     );
   }
 
-  function thinkHTML(text) {
-    return (
-      '<details class="think"><summary>思考过程 · ' +
-      text.length +
-      ' 字</summary><div class="th">' +
-      esc(text) +
-      '</div></details>'
-    );
-  }
-
   function bodyHTML(m, i) {
     var h = '';
-    if (m.reasoning) h += thinkHTML(m.reasoning);
     var inner;
     if (m.content) inner = renderMD(m.content) + (m.streaming ? '<span class="caret"></span>' : '');
     else if (m.streaming && m.web) inner = '<div class="searchhint">正在联网搜索…</div>';
-    else if (m.streaming) inner = '<div class="typing"><i></i><i></i><i></i></div>';
-    else inner = '';
+    else if (m.streaming) {
+      inner =
+        '<div class="loading' +
+        (m.thinking ? ' thinking' : '') +
+        '"><span class="typing"><i></i><i></i><i></i></span>' +
+        (m.thinking ? '<span class="loading-t">正在思考…</span>' : '') +
+        '</div>';
+    } else inner = '';
     h += '<div class="md">' + inner + '</div>';
 
     if (m.citations && m.citations.length) {
@@ -2796,13 +2791,18 @@
     var md = node.querySelector('.md');
     if (!md) return;
 
-    if (ui.msg.reasoning && !node.querySelector('.think')) {
-      renderChat();
-      scrollToBottom();
-      return;
+    if (!ui.msg.content) {
+      var load = node.querySelector('.loading');
+      if (load && ui.msg.thinking && !load.classList.contains('thinking')) {
+        load.classList.add('thinking');
+        if (!load.querySelector('.loading-t')) {
+          var label = document.createElement('span');
+          label.className = 'loading-t';
+          label.textContent = '正在思考…';
+          load.appendChild(label);
+        }
+      }
     }
-    var th = node.querySelector('.think .th');
-    if (th && ui.msg.reasoning) th.textContent = ui.msg.reasoning;
     if (ui.msg.content) md.innerHTML = renderMD(ui.msg.content) + '<span class="caret"></span>';
     if (tts.active && tts.idx === ui.idx) pumpSpeech(ui.msg.content);
     scrollToBottom();
@@ -3059,10 +3059,10 @@
     var msg = {
       role: 'assistant',
       content: '',
-      reasoning: '',
       ts: Date.now(),
       streaming: true,
-      web: useWeb
+      web: useWeb,
+      thinking: !!s.thinking
     };
     conv.messages.push(msg);
     var idx = conv.messages.length - 1;
@@ -3094,11 +3094,15 @@
           signal: ui.abort ? ui.abort.signal : undefined,
           onContent: function (c) {
             msg.content = c;
+            msg.thinking = false;
             schedulePaint();
           },
-          onReasoning: function (r) {
-            msg.reasoning = r;
-            schedulePaint();
+          onReasoning: function () {
+            // 推理内容不展示、不落盘，只保留加载状态
+            if (!msg.thinking) {
+              msg.thinking = true;
+              schedulePaint();
+            }
           },
           onUsage: function (u) {
             msg.usage = u;
@@ -3127,7 +3131,7 @@
       .catch(function (err) {
         msg.streaming = false;
         if (err && err.name === 'AbortError') {
-          if (!msg.content && !msg.reasoning) {
+          if (!msg.content) {
             conv.messages.splice(idx, 1);
             removed = true;
           } else msg.stopped = true;
@@ -3149,6 +3153,7 @@
         }
       })
       .then(function () {
+        msg.thinking = false;
         ui.streaming = false;
         ui.abort = null;
         ui.msg = null;
