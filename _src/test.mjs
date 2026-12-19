@@ -138,6 +138,30 @@ ok('头像数据校验与默认回退', () => {
   assert.equal(app.isAvatarData('data:image/jpeg;base64,' + 'a'.repeat(400001)), false);
 });
 
+ok('stripThink 清除 think/thinking 标签', () => {
+  assert.equal(app.stripThink('正常答案'), '正常答案');
+  assert.equal(app.stripThink('<think>秘密</think>答案'), '答案');
+  assert.equal(app.stripThink('前文<thinking>秘密</thinking>后文'), '前文后文');
+  assert.equal(app.stripThink('<think>还在流式'), '');
+  assert.equal(app.stripThink('答案<think>未闭合'), '答案');
+});
+
+ok('stripLegacyReasoning 清理旧消息里的推理', () => {
+  const convs = [
+    {
+      messages: [
+        { role: 'assistant', content: '<think>秘密</think>答案', reasoning: '旧推理' },
+        { role: 'user', content: '问' }
+      ]
+    }
+  ];
+  const n = app.stripLegacyReasoning(convs);
+  assert.ok(n >= 2);
+  assert.equal(convs[0].messages[0].reasoning, undefined);
+  assert.equal(convs[0].messages[0].content, '答案');
+  assert.equal(convs[0].messages[1].content, '问');
+});
+
 ok('toApiContent 忽略尚未换成 data URL 的图片引用', () => {
   const out = app.toApiContent({ content: '看图', images: [{ id: 'img-1' }] });
   assert.deepEqual(out, [{ type: 'text', text: '看图' }]);

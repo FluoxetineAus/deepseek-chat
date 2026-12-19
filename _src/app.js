@@ -85,6 +85,38 @@
     return Math.floor(diff / 86400000);
   }
 
+  function stripThink(text) {
+    var s = String(text || '');
+    s = s.replace(/<(?:think|thinking)\b[^>]*>[\s\S]*?(?:<\/(?:think|thinking)>|$)/gi, '');
+    s = s.replace(/<\/(?:think|thinking)>/gi, '');
+    return s;
+  }
+
+  function stripLegacyReasoning(convs) {
+    var changed = 0;
+    (convs || []).forEach(function (c) {
+      (c.messages || []).forEach(function (m) {
+        if (!m) return;
+        if (Object.prototype.hasOwnProperty.call(m, 'reasoning')) {
+          delete m.reasoning;
+          changed++;
+        }
+        if (Object.prototype.hasOwnProperty.call(m, 'thinking')) {
+          delete m.thinking;
+          changed++;
+        }
+        if (typeof m.content === 'string') {
+          var clean = stripThink(m.content);
+          if (clean !== m.content) {
+            m.content = clean;
+            changed++;
+          }
+        }
+      });
+    });
+    return changed;
+  }
+
   function isAvatarData(url) {
     return (
       typeof url === 'string' &&
@@ -672,14 +704,9 @@
         throw be;
       }
       if (!content) {
-        if (reasoning) {
-          var e = new Error('模型只返回了思考过程，没有生成回答，请重试');
-          e.code = 'EMPTY';
-          throw e;
-        }
-        var e2 = new Error('模型没有返回内容，请重试');
-        e2.code = 'EMPTY';
-        throw e2;
+        var e = new Error('模型没有生成回答，请重试');
+        e.code = 'EMPTY';
+        throw e;
       }
       return {
         content: content,
@@ -798,7 +825,7 @@
       temperature: 0.3
     })
       .then(function (r) {
-        var text = String((r && r.content) || '').trim();
+        var text = String(stripThink((r && r.content) || '')).trim();
         if (!text) throw new Error('模型没有返回内容');
         conv.memory = { text: text, at: Date.now() };
         conv.cutoff = recent[0] && recent[0].ts ? recent[0].ts : Date.now();
@@ -1060,6 +1087,8 @@
     isAvatarData: isAvatarData,
     avatarOf: avatarOf,
     heroOf: heroOf,
+    stripThink: stripThink,
+    stripLegacyReasoning: stripLegacyReasoning,
     buildCompactPrompt: buildCompactPrompt,
     stripForSpeech: stripForSpeech,
     nowLine: nowLine,
@@ -1278,6 +1307,7 @@
   // 导出/电脑备份前把 IDB 图片回填成 data URL，保证 JSON 备份仍然完整
   function hydrateConvsForExport(convs) {
     var copy = JSON.parse(JSON.stringify(convs || []));
+    stripLegacyReasoning(copy);
     return copy
       .reduce(function (chain, conv) {
         return chain.then(function () {
@@ -2408,7 +2438,7 @@
       thinking: false
     })
       .then(function (r) {
-        var text = String((r && r.content) || '')
+        var text = String(stripThink((r && r.content) || ''))
           .trim()
           .replace(/^["'“「]+|["'”」]+$/g, '');
         if (!text) throw new Error('没有生成内容');
@@ -2518,12 +2548,7 @@
     if (m.content) inner = renderMD(m.content) + (m.streaming ? '<span class="caret"></span>' : '');
     else if (m.streaming && m.web) inner = '<div class="searchhint">正在联网搜索…</div>';
     else if (m.streaming) {
-      inner =
-        '<div class="loading' +
-        (m.thinking ? ' thinking' : '') +
-        '"><span class="typing"><i></i><i></i><i></i></span>' +
-        (m.thinking ? '<span class="loading-t">正在思考…</span>' : '') +
-        '</div>';
+      inner = '<div class="loading"><span class="typing"><i></i><i></i><i></i></span></div>';
     } else inner = '';
     h += '<div class="md">' + inner + '</div>';
 
@@ -2791,18 +2816,6 @@
     var md = node.querySelector('.md');
     if (!md) return;
 
-    if (!ui.msg.content) {
-      var load = node.querySelector('.loading');
-      if (load && ui.msg.thinking && !load.classList.contains('thinking')) {
-        load.classList.add('thinking');
-        if (!load.querySelector('.loading-t')) {
-          var label = document.createElement('span');
-          label.className = 'loading-t';
-          label.textContent = '正在思考…';
-          load.appendChild(label);
-        }
-      }
-    }
     if (ui.msg.content) md.innerHTML = renderMD(ui.msg.content) + '<span class="caret"></span>';
     if (tts.active && tts.idx === ui.idx) pumpSpeech(ui.msg.content);
     scrollToBottom();
@@ -3061,8 +3074,7 @@
       content: '',
       ts: Date.now(),
       streaming: true,
-      web: useWeb,
-      thinking: !!s.thinking
+      web: useWeb
     };
     conv.messages.push(msg);
     var idx = conv.messages.length - 1;
@@ -3093,16 +3105,8 @@
           temperature: Number(s.temperature),
           signal: ui.abort ? ui.abort.signal : undefined,
           onContent: function (c) {
-            msg.content = c;
-            msg.thinking = false;
+            msg.content = stripThink(c);
             schedulePaint();
-          },
-          onReasoning: function () {
-            // 推理内容不展示、不落盘，只保留加载状态
-            if (!msg.thinking) {
-              msg.thinking = true;
-              schedulePaint();
-            }
           },
           onUsage: function (u) {
             msg.usage = u;
@@ -3115,6 +3119,7 @@
       })
       .then(function (r) {
         msg.streaming = false;
+        if (!msg.content) msg.error = '模型没有生成回答，请重试';
         msg.usage = r.usage || msg.usage;
         msg.ms = Date.now() - t0;
         if (r.citations && r.citations.length) msg.citations = r.citations;
@@ -3153,7 +3158,6 @@
         }
       })
       .then(function () {
-        msg.thinking = false;
         ui.streaming = false;
         ui.abort = null;
         ui.msg = null;
@@ -3436,7 +3440,7 @@
       temperature: 0.2
     })
       .then(function (r) {
-        var data = parseProfileJSON(r && r.content);
+        var data = parseProfileJSON(stripThink(r && r.content));
         if (!data) throw new Error('模型返回格式不对');
         if (!opts.manual && state.settings.autoProfile === false) return false;
         var applied = applyProfileFields(conv, before, data);
@@ -4615,6 +4619,7 @@
     if (!convs.length) throw new Error('备份里没有对话');
     // 老备份只有全局 system：导入时给每个对话落一份独立副本
     adoptConvProfile(convs, data.settings || {});
+    stripLegacyReasoning(convs);
     if (data.settings && isAvatarData(data.settings.avatar)) {
       state.settings.avatar = data.settings.avatar;
     }
@@ -4889,6 +4894,7 @@
         convs = Array.isArray(j.convs) ? j.convs : Array.isArray(j) ? j : null;
         if (!convs) throw new Error('格式不正确');
         adoptConvProfile(convs, j.settings || {});
+        stripLegacyReasoning(convs);
         if (j.settings && isAvatarData(j.settings.avatar)) {
           state.settings.avatar = j.settings.avatar;
         }
@@ -4923,6 +4929,7 @@
 
   function boot() {
     state = loadState();
+    var stripped = stripLegacyReasoning(state.convs);
     applyTheme();
     if (desktopMQ.matches && state.settings.sidebar === false) {
       document.body.classList.add('sb-collapsed');
@@ -4961,6 +4968,7 @@
       maybeAutoCleanLocal();
       maybeAutoCleanImages();
     }, 1800);
+    if (stripped) flushSave();
   }
 
   function showFatal(msg) {
