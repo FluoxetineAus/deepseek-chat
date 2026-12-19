@@ -2980,3 +2980,438 @@ html.skeuo[data-resolved='dark'] .sheet {
     background-attachment: scroll;
   }
 }
+
+/* ============================================================
+   扁平皮肤 v3.13：克制、中性、纸感
+   只作用于 html:not(.skeuo)，不影响默认的拟物皮肤
+   ============================================================ */
+html:not(.skeuo) {
+  --bg: #0a0b0e;
+  --bg-2: #0f1115;
+  --text: #f4f5f7;
+  --text-2: #d3d7df;
+  --dim: #98a0ad;
+  --dim-2: #6c7482;
+  --accent: #8ba4ff;
+  --accent-2: #a6bbff;
+  --accent-grad: linear-gradient(180deg, #6f8cff 0%, #4e6cf0 100%);
+  --accent-soft: rgba(123, 151, 255, 0.12);
+  --accent-line: rgba(123, 151, 255, 0.36);
+  --danger: #ff8a8a;
+  --ok: #58d6a2;
+  --glass: #121419;
+  --glass-solid: #101216;
+  --glass-2: #13151a;
+  --glass-3: #1a1d24;
+  --stroke: rgba(255, 255, 255, 0.075);
+  --stroke-2: rgba(255, 255, 255, 0.14);
+  --inner-hi: 0 0 0 0 transparent;
+  --bub-a: #1c2434;
+  --bub-b: #182030;
+  --code-bg: #0d0f13;
+  --code-hd: #14171d;
+  --code-border: rgba(255, 255, 255, 0.08);
+  --code-text: #dfe3eb;
+  --code-dim: #8d96a8;
+  --shadow-lg: 0 34px 90px -32px rgba(0, 0, 0, 0.95);
+  --shadow-md: 0 14px 34px -22px rgba(0, 0, 0, 0.9);
+  --r-lg: 18px;
+  --r-md: 12px;
+}
+
+html:not(.skeuo)[data-resolved='light'] {
+  --bg: #f6f5f2;
+  --bg-2: #efeee9;
+  --text: #16181d;
+  --text-2: #343a46;
+  --dim: #6b7280;
+  --dim-2: #9aa0aa;
+  --accent: #3155d9;
+  --accent-2: #4a6be8;
+  --accent-grad: linear-gradient(180deg, #5b7bf0 0%, #3f63e8 100%);
+  --accent-soft: rgba(63, 99, 232, 0.1);
+  --accent-line: rgba(63, 99, 232, 0.28);
+  --danger: #d92d2d;
+  --ok: #189a63;
+  --glass: #ffffff;
+  --glass-solid: #fbfaf7;
+  --glass-2: #f1f0ec;
+  --glass-3: #ffffff;
+  --stroke: rgba(22, 24, 29, 0.085);
+  --stroke-2: rgba(22, 24, 29, 0.16);
+  --inner-hi: 0 0 0 0 transparent;
+  --bub-a: #e8edf9;
+  --bub-b: #e3eaf8;
+  --shadow-lg: 0 34px 90px -34px rgba(30, 35, 50, 0.35);
+  --shadow-md: 0 14px 34px -22px rgba(30, 35, 50, 0.28);
+}
+
+/* 背景：纯色纸面，彻底去掉极光 */
+html:not(.skeuo) body {
+  background: var(--bg);
+}
+html:not(.skeuo) body::before {
+  display: none;
+}
+
+/* 顶栏：实色 + 细描边，状态改成轻量文字 */
+html:not(.skeuo) .bar {
+  background: rgba(10, 11, 14, 0.84);
+  -webkit-backdrop-filter: blur(20px) saturate(160%);
+  backdrop-filter: blur(20px) saturate(160%);
+  border-bottom: 1px solid var(--stroke);
+}
+html:not(.skeuo)[data-resolved='light'] .bar {
+  background: rgba(246, 245, 242, 0.88);
+}
+html:not(.skeuo) .bar-sub {
+  background: transparent;
+  border-color: transparent;
+  padding: 1px 2px;
+  font-size: 11px;
+  letter-spacing: 0.01em;
+}
+html:not(.skeuo) .bar-title {
+  font-weight: 650;
+  letter-spacing: -0.012em;
+}
+html:not(.skeuo) .ico {
+  border-radius: 10px;
+  color: var(--dim);
+}
+html:not(.skeuo) .ico:active {
+  background: var(--glass-3);
+  color: var(--text);
+}
+html:not(.skeuo) .dot.ok {
+  box-shadow: none;
+}
+html:not(.skeuo) .ctxbar i {
+  box-shadow: none;
+}
+
+/* 消息：助手消息直接留在纸面上，用户消息用低饱和墨蓝 */
+html:not(.skeuo) .msg {
+  margin-bottom: 22px;
+}
+html:not(.skeuo) .msg.user .ub {
+  max-width: 82%;
+}
+html:not(.skeuo) .msg.user .bubble {
+  background: var(--bub-a);
+  border: 1px solid rgba(123, 151, 255, 0.14);
+  color: var(--text);
+  padding: 10px 14px;
+  border-radius: 18px 18px 6px 18px;
+  box-shadow: 0 1px 0 rgba(255, 255, 255, 0.03);
+  font-size: 15.5px;
+  letter-spacing: -0.005em;
+}
+html:not(.skeuo)[data-resolved='light'] .msg.user .bubble {
+  border-color: rgba(63, 99, 232, 0.12);
+  color: #101828;
+  box-shadow: none;
+}
+html:not(.skeuo) .avatar {
+  width: 29px;
+  height: 29px;
+  border: 1px solid var(--stroke);
+  box-shadow: none;
+}
+html:not(.skeuo) .who {
+  font-size: 12px;
+  letter-spacing: 0.02em;
+}
+html:not(.skeuo) .msg.ai .head {
+  gap: 9px;
+  margin-bottom: 10px;
+}
+html:not(.skeuo) .msg.ai .body {
+  font-size: 15.5px;
+  line-height: 1.75;
+  letter-spacing: -0.006em;
+  color: var(--text-2);
+}
+html:not(.skeuo) .body strong {
+  font-weight: 650;
+}
+html:not(.skeuo) .body blockquote {
+  border-left-width: 2px;
+  color: var(--dim);
+}
+
+/* 行内代码、代码块、表格：代码块在浅色下也保持深色，形成视觉锚点 */
+html:not(.skeuo) .body code {
+  background: rgba(255, 255, 255, 0.055);
+  border-color: transparent;
+  color: var(--accent-2);
+  border-radius: 6px;
+  font-size: 13px;
+}
+html:not(.skeuo)[data-resolved='light'] .body code {
+  background: #eceef3;
+  color: #2c3fc4;
+}
+html:not(.skeuo) .code {
+  background: var(--code-bg);
+  border-color: var(--code-border);
+  border-radius: 14px;
+  box-shadow: none;
+}
+html:not(.skeuo) .code-hd {
+  background: var(--code-hd);
+  border-bottom-color: var(--code-border);
+  color: var(--code-dim);
+}
+html:not(.skeuo) .code-hd .lang::before {
+  background: var(--accent-grad);
+  opacity: 0.9;
+}
+html:not(.skeuo) .cp {
+  background: rgba(255, 255, 255, 0.055);
+  border-color: var(--code-border);
+  color: var(--code-dim);
+}
+html:not(.skeuo) .code pre code {
+  background: none;
+  border: 0;
+  padding: 0;
+  color: var(--code-text);
+}
+html:not(.skeuo)[data-resolved='light'] .code pre code {
+  background: none;
+  border: 0;
+  padding: 0;
+  color: var(--code-text);
+}
+html:not(.skeuo) .body .tbl {
+  border-radius: 13px;
+  background: var(--glass-2);
+}
+html:not(.skeuo) .body th {
+  background: var(--glass-3);
+  font-size: 12.5px;
+  letter-spacing: 0.01em;
+}
+html:not(.skeuo) .body th,
+html:not(.skeuo) .body td {
+  padding: 9px 13px;
+}
+
+/* 思考过程：从胶囊改成一行克制的摘要 */
+html:not(.skeuo) .think > summary {
+  background: transparent;
+  border-color: transparent;
+  padding: 4px 0;
+  border-radius: 0;
+  font-size: 12px;
+  letter-spacing: 0.01em;
+}
+html:not(.skeuo) .think[open] > summary {
+  border-color: transparent;
+  color: var(--text-2);
+}
+html:not(.skeuo) .think .th {
+  border-radius: 12px;
+  background: var(--glass-2);
+  border-style: solid;
+}
+
+/* 空状态：大标题用衬线，卡片去掉高光 */
+html:not(.skeuo) .logo {
+  width: 72px;
+  height: 72px;
+  border-radius: 20px;
+  border: 1px solid var(--stroke);
+  background: transparent;
+  box-shadow: none;
+  animation: none;
+}
+html:not(.skeuo) .greet {
+  font-size: 11px;
+  letter-spacing: 0.14em;
+}
+html:not(.skeuo) .empty h1 {
+  font-family:
+    ui-serif, 'New York', 'Songti SC', 'Noto Serif SC', Georgia, serif;
+  font-size: 31px;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+}
+html:not(.skeuo) .empty p {
+  color: var(--dim);
+  max-width: 320px;
+}
+html:not(.skeuo) .chip {
+  background: var(--glass-2);
+  border-color: var(--stroke);
+  box-shadow: none;
+  border-radius: 13px;
+}
+html:not(.skeuo) .chip:active {
+  background: var(--glass-3);
+}
+html:not(.skeuo) .cta {
+  background: var(--accent-grad);
+  box-shadow: none;
+  border-radius: 12px;
+  padding: 11px 22px;
+}
+
+/* 输入区：去掉毛玻璃和发光，改成实色圆角框 */
+html:not(.skeuo) .composer {
+  background: linear-gradient(180deg, transparent 0%, var(--bg) 58%);
+}
+html:not(.skeuo) .cmp {
+  background: var(--glass);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  border: 1px solid var(--stroke-2);
+  border-radius: 20px;
+  box-shadow: var(--shadow-md);
+}
+html:not(.skeuo)[data-resolved='light'] .cmp {
+  background: #ffffff;
+}
+html:not(.skeuo) .cmp:focus-within {
+  border-color: var(--accent-line);
+  box-shadow:
+    0 0 0 3px var(--accent-soft),
+    var(--shadow-md);
+}
+html:not(.skeuo) .send {
+  background: var(--accent-grad);
+  box-shadow: none;
+}
+html:not(.skeuo) .send:disabled {
+  filter: none;
+}
+html:not(.skeuo) .send.stop {
+  background: var(--glass-3);
+  border: 1px solid var(--stroke-2);
+}
+html:not(.skeuo) .attach.web.on {
+  background: var(--accent-soft);
+  color: var(--accent);
+  box-shadow: none;
+  border: 1px solid var(--accent-line);
+}
+html:not(.skeuo) .mic.on {
+  background: var(--accent-grad);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+  animation: none;
+}
+
+/* 抽屉、弹层、设置：全部去掉模糊，改成实色纸面 */
+html:not(.skeuo) .backdrop {
+  background: rgba(0, 0, 0, 0.58);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+html:not(.skeuo) .drawer {
+  background: var(--bg-2);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  border-right: 1px solid var(--stroke);
+  box-shadow: 18px 0 50px -34px rgba(0, 0, 0, 0.8);
+}
+html:not(.skeuo) .conv.on {
+  background: var(--glass-3);
+  border-color: var(--stroke);
+  box-shadow: none;
+}
+html:not(.skeuo) .btn-sm {
+  background: var(--accent-soft);
+  border-color: var(--accent-line);
+  color: var(--accent);
+}
+html:not(.skeuo) .sheet {
+  background: var(--glass-solid);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  border-top: 1px solid var(--stroke-2);
+  box-shadow: var(--shadow-lg);
+}
+html:not(.skeuo) .sheet-hd {
+  border-bottom-color: var(--stroke);
+}
+html:not(.skeuo) .card {
+  background: var(--glass-2);
+  border-color: var(--stroke);
+  border-radius: 14px;
+  box-shadow: none;
+}
+html:not(.skeuo)[data-resolved='light'] .card {
+  background: #ffffff;
+}
+html:not(.skeuo) .inp {
+  background: var(--glass-3);
+  border-color: var(--stroke);
+  border-radius: 10px;
+  box-shadow: none;
+}
+html:not(.skeuo) .inp:focus {
+  border-color: var(--accent-line);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+html:not(.skeuo) .mini {
+  background: var(--glass-3);
+  border-color: var(--stroke);
+  border-radius: 10px;
+  box-shadow: none;
+}
+html:not(.skeuo) .seg {
+  background: var(--glass-2);
+  border-color: var(--stroke);
+  border-radius: 10px;
+}
+html:not(.skeuo) .seg button {
+  border-radius: 7px;
+}
+html:not(.skeuo) .seg button.on {
+  background: var(--glass-3);
+  box-shadow: 0 2px 6px -3px rgba(0, 0, 0, 0.45);
+}
+html:not(.skeuo) .range-row input[type='range'] {
+  background: linear-gradient(
+    90deg,
+    var(--accent) 0%,
+    var(--accent-2) var(--p, 50%),
+    var(--stroke-2) var(--p, 50%)
+  );
+}
+html:not(.skeuo) input[type='range']::-webkit-slider-thumb {
+  width: 18px;
+  height: 18px;
+  background: #ffffff;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.3);
+}
+
+/* 悬浮按钮、提示、拖放层 */
+html:not(.skeuo) .fab {
+  background: var(--glass-solid);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  border-color: var(--stroke-2);
+  box-shadow: var(--shadow-md);
+}
+html:not(.skeuo) .toast {
+  background: var(--glass-solid);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  box-shadow: var(--shadow-md);
+}
+html:not(.skeuo) .drop {
+  background: rgba(0, 0, 0, 0.62);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
+@media (min-width: 960px) {
+  html:not(.skeuo) .drawer {
+    box-shadow: none;
+  }
+  html:not(.skeuo) .bar {
+    border-bottom-color: var(--stroke);
+  }
+}
