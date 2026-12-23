@@ -7,7 +7,7 @@
   var PREV_KEY = 'dschat.v1.prev';
   var CONTEXT_BUDGET = 800000;
   var CTX_LIMIT = 1000000;
-  var MEM_TRIGGER = 150000; // 到达这个量就自动压缩记忆
+  var MEM_TRIGGER = 64000; // 默认到 64K token 就自动压缩记忆，可在设置里改
   var MEM_KEEP = 6; // 压缩后保留最近几条原文
   var MEM_LEVELS = {
     brief: { past: 5, pastLen: 30, recent: 8, recentLen: 30, desc: '只留骨架' },
@@ -115,6 +115,11 @@
       });
     });
     return changed;
+  }
+
+  function memTriggerOf(settings) {
+    var n = Number(settings && settings.memTrigger);
+    return isFinite(n) && n >= 16000 && n <= 800000 ? n : MEM_TRIGGER;
   }
 
   function isAvatarData(url) {
@@ -868,6 +873,9 @@
       if (typeof c.system !== 'string') c.system = d.system || '';
       if (typeof c.userPersona !== 'string') c.userPersona = d.userPersona || '';
       if (typeof c.relationship !== 'string') c.relationship = d.relationship || '';
+      if (typeof c.useSystem !== 'boolean') c.useSystem = true;
+      if (typeof c.useUserPersona !== 'boolean') c.useUserPersona = true;
+      if (typeof c.useRelationship !== 'boolean') c.useRelationship = true;
     });
     return convs;
   }
@@ -877,6 +885,9 @@
   function profileDue(conv, settings) {
     if (!conv || !settings) return false;
     if (settings.autoProfile === false) return false;
+    if (conv.useSystem === false && conv.useUserPersona === false && conv.useRelationship === false) {
+      return false;
+    }
     var every = Number(settings.profileEvery) || 4;
     if (every < 2) every = 4;
     var since = Number(conv.profileAt) || 0;
@@ -963,7 +974,13 @@
     if ((conv.system || '') !== (before.system || '')) return false;
     if ((conv.userPersona || '') !== (before.userPersona || '')) return false;
     if ((conv.relationship || '') !== (before.relationship || '')) return false;
+    var toggle = {
+      system: 'useSystem',
+      userPersona: 'useUserPersona',
+      relationship: 'useRelationship'
+    };
     ['system', 'userPersona', 'relationship'].forEach(function (k) {
+      if (conv[toggle[k]] === false) return;
       if (typeof data[k] === 'string' && data[k].trim()) conv[k] = data[k].trim();
     });
     return true;
@@ -997,10 +1014,12 @@
     }
     while (all.length && all[0].role !== 'user') all.shift();
 
-    // 三项设定只认当前对话，不再回落到全局默认值（避免跨对话串味）
-    var sys = (conv.system || '').trim();
-    var aboutUser = (conv.userPersona || '').trim();
-    var relation = (conv.relationship || '').trim();
+    // 三项设定只认当前对话；开关关闭时不注入，但内容仍保留在对话里
+    var sys = conv.useSystem === false ? '' : (conv.system || '').trim();
+    var aboutUser =
+      conv.useUserPersona === false ? '' : (conv.userPersona || '').trim();
+    var relation =
+      conv.useRelationship === false ? '' : (conv.relationship || '').trim();
     var mem = conv.memory && conv.memory.text ? String(conv.memory.text).trim() : '';
     var sysParts = [];
     // 每次请求现算，保证时间永远是最新的
@@ -1089,6 +1108,7 @@
     heroOf: heroOf,
     stripThink: stripThink,
     stripLegacyReasoning: stripLegacyReasoning,
+    memTriggerOf: memTriggerOf,
     buildCompactPrompt: buildCompactPrompt,
     stripForSpeech: stripForSpeech,
     nowLine: nowLine,
@@ -1554,6 +1574,7 @@
       profileEvery: 4,
       skeuo: true,
       autoClean: true,
+      memTrigger: 64000,
       avatar: '',
       lastExportAt: 0,
       lastExportNagAt: 0
@@ -1577,6 +1598,7 @@
               }, 800);
               var st0 = freshState();
               st0.settings = Object.assign(defaultSettings(), sh.settings || {});
+              st0.settings.memTrigger = memTriggerOf(st0.settings);
               if (!isAvatarData(st0.settings.avatar)) st0.settings.avatar = '';
               st0.convs = sh.convs;
               adoptConvProfile(st0.convs, st0.settings);
@@ -1612,6 +1634,7 @@
         st.settings.model = 'deepseek-flash';
       }
       st.settings.keepTurns = normalizeKeepTurns(st.settings.keepTurns);
+      st.settings.memTrigger = memTriggerOf(st.settings);
       if (!isAvatarData(st.settings.avatar)) st.settings.avatar = '';
       if (typeof st.settings.thinking !== 'boolean') st.settings.thinking = true;
       if (!st.settings.effort) st.settings.effort = 'high';
@@ -2835,7 +2858,10 @@
       messages: [],
       system: '',
       userPersona: '',
-      relationship: ''
+      relationship: '',
+      useSystem: true,
+      useUserPersona: true,
+      useRelationship: true
     };
     state.convs.unshift(c);
     state.currentId = c.id;
@@ -2881,7 +2907,10 @@
       // 新对话从空白开始：三项设定都不继承，避免跨对话串味
       system: '',
       userPersona: '',
-      relationship: ''
+      relationship: '',
+      useSystem: true,
+      useUserPersona: true,
+      useRelationship: true
     };
     state.convs.unshift(c);
     state.currentId = c.id;
@@ -3172,7 +3201,7 @@
           toast('上下文过长，已临时精简历史后重试');
           return runAssistant(false, retryKeep);
         }
-        if (convTokens(conv) > MEM_TRIGGER) {
+        if (convTokens(conv) > memTriggerOf(state.settings)) {
           setTimeout(function () {
             compactMemory(conv);
           }, 600);
@@ -3243,6 +3272,7 @@
     syncSeg('#segThink', s.thinking ? 'on' : 'off');
     syncSeg('#segEffort', s.effort || 'high');
     syncSeg('#segMemLevel', s.memLevel || 'rich');
+    syncSeg('#segMemTrigger', String(memTriggerOf(s)));
     syncSeg('#segTtsAuto', s.ttsAuto === 'on' ? 'on' : 'off');
     syncSeg('#segTtsVoice', s.ttsVoice || 'system');
     $('#inpTtsRate').value = s.ttsRate || 1;
@@ -3340,6 +3370,18 @@
       var el = document.getElementById(id);
       if (el) el.disabled = !conv;
     });
+    [
+      ['swSystem', 'useSystem'],
+      ['swUserPersona', 'useUserPersona'],
+      ['swRelationship', 'useRelationship']
+    ].forEach(function (x) {
+      var el = document.getElementById(x[0]);
+      if (!el) return;
+      var on = conv ? conv[x[1]] !== false : true;
+      el.classList.toggle('on', on);
+      el.setAttribute('aria-checked', on ? 'true' : 'false');
+      el.disabled = !conv;
+    });
   }
 
   function updateProfileNote(conv) {
@@ -3405,6 +3447,10 @@
     }
     if (conv.compacting) {
       if (opts.manual) toast('等长期记忆整理完再更新');
+      return Promise.resolve(false);
+    }
+    if (conv.useSystem === false && conv.useUserPersona === false && conv.useRelationship === false) {
+      if (opts.manual) toast('三项设定都已关闭');
       return Promise.resolve(false);
     }
     var s = state.settings;
@@ -3474,7 +3520,10 @@
     var el = document.getElementById('memNote');
     if (!el) return;
     if (!conv || !conv.memory || !conv.memory.text) {
-      el.textContent = '还没有记忆。聊到约 15 万 token 后会自动整理，也可以点「立即整理」。';
+      el.textContent =
+        '还没有记忆。聊到约 ' +
+        fmtTokens(memTriggerOf(state.settings)) +
+        ' token 后会自动整理，也可以点「立即整理」。';
       return;
     }
     var d = new Date(conv.memory.at || Date.now());
@@ -3817,6 +3866,16 @@
         save();
       });
     });
+    document.querySelectorAll('#segMemTrigger button').forEach(function (b) {
+      b.addEventListener('click', function () {
+        state.settings.memTrigger = memTriggerOf({
+          memTrigger: Number(b.getAttribute('data-v'))
+        });
+        syncSeg('#segMemTrigger', String(state.settings.memTrigger));
+        save();
+        updateMemNote(currentConv());
+      });
+    });
 
     document.querySelectorAll('#segThink button').forEach(function (b) {
       b.addEventListener('click', function () {
@@ -3841,6 +3900,17 @@
         syncModelNote();
         updateBar();
         save();
+      });
+    });
+    document.querySelectorAll('.persona-switch').forEach(function (b) {
+      b.addEventListener('click', function () {
+        var conv = currentConv();
+        if (!conv) return;
+        var key = b.getAttribute('data-key');
+        conv[key] = conv[key] === false;
+        save();
+        syncPersonaUI(conv);
+        toast(b.getAttribute('data-label') + (conv[key] ? '已启用' : '已关闭'));
       });
     });
     document.querySelectorAll('#segAutoProfile button').forEach(function (b) {

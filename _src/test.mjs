@@ -450,6 +450,66 @@ ok('用户人设与关系按对话独立注入', () => {
   assert.ok(app.buildApiMessages(b, {}, 0, 999999)[0].content.includes('大一新生'), '改 A 不影响 B');
 });
 
+ok('memTriggerOf 默认 64K，非法值回退', () => {
+  assert.equal(app.memTriggerOf({}), 64000);
+  assert.equal(app.memTriggerOf({ memTrigger: 256000 }), 256000);
+  assert.equal(app.memTriggerOf({ memTrigger: 16000 }), 16000);
+  assert.equal(app.memTriggerOf({ memTrigger: 0 }), 64000);
+  assert.equal(app.memTriggerOf({ memTrigger: 'bad' }), 64000);
+});
+
+ok('关闭设定开关后不注入，内容仍保留', () => {
+  const conv = {
+    system: '你是猫娘',
+    userPersona: '我是小林',
+    relationship: '认识十年的老朋友',
+    useSystem: false,
+    useUserPersona: false,
+    useRelationship: false,
+    messages: [{ role: 'user', content: 'hi', ts: 1 }]
+  };
+  const sys = app.buildApiMessages(conv, {}, 0, 999999)[0].content;
+  assert.ok(!sys.includes('你是猫娘'));
+  assert.ok(!sys.includes('【用户人设】'));
+  assert.ok(!sys.includes('【你和用户的关系】'));
+  assert.equal(conv.system, '你是猫娘');
+  assert.equal(conv.userPersona, '我是小林');
+  assert.equal(conv.relationship, '认识十年的老朋友');
+});
+
+ok('只关闭其中一项时其余照常注入', () => {
+  const conv = {
+    system: '你是猫娘',
+    userPersona: '我是小林',
+    relationship: '认识十年的老朋友',
+    useSystem: false,
+    messages: [{ role: 'user', content: 'hi', ts: 1 }]
+  };
+  const sys = app.buildApiMessages(conv, {}, 0, 999999)[0].content;
+  assert.ok(!sys.includes('你是猫娘'));
+  assert.ok(sys.includes('【用户人设】\n我是小林'));
+  assert.ok(sys.includes('【你和用户的关系】\n用户设定你们的关系是：认识十年的老朋友'));
+});
+
+ok('自动更新跳过已关闭的设定项', () => {
+  const conv = {
+    system: '旧角色',
+    userPersona: '旧人设',
+    relationship: '旧关系',
+    useSystem: false,
+    useUserPersona: true,
+    useRelationship: true
+  };
+  app.applyProfileFields(
+    conv,
+    { system: '旧角色', userPersona: '旧人设', relationship: '旧关系' },
+    { system: '新角色', userPersona: '新人设', relationship: '新关系' }
+  );
+  assert.equal(conv.system, '旧角色');
+  assert.equal(conv.userPersona, '新人设');
+  assert.equal(conv.relationship, '新关系');
+});
+
 ok('旧数据迁移：给每个对话写入独立副本', () => {
   const convs = [
     { id: 'a', messages: [] },
